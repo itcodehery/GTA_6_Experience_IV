@@ -14,7 +14,7 @@ A next-generation HUD, Interactive 3D World Map, 3D Minimap, Gunplay, and Qualit
 - **Live 3D Perspective Minimap (`N`)**: Pixel-perfect rounded-corner 3D minimap that automatically adapts to **Day (Light Mode)** and **Night (Dark Mode)**, supports `T` zoom-out and **Hold `Z`** smooth physical resize, renders the flashing **LCPD Wanted Search Radius** and pursuing police units/helicopters, and automatically activates for **9 seconds** when entering a vehicle.
 
 ![Interactive 3D World Map](docs/screenshots/02_3d_world_map.png)
-![Live 3D Minimap Day and Night](docs/screenshots/03_3d_minimap_day_night.png)
+![Live 3D Minimap](docs/screenshots/03_3d_minimap.png)
 ![3D Statue of Happiness Landmark](docs/screenshots/04_statue_of_happiness.png)
 
 ---
@@ -43,8 +43,6 @@ A next-generation HUD, Interactive 3D World Map, 3D Minimap, Gunplay, and Qualit
 - **Weapon Rebalance**: 2× weapon damage, higher accuracy across all firearms, and slightly slower, punchier rate of fire (toggleable in Settings).
 - **Kill Confirmation & Directional Damage Arcs**: Crisp red `X` kill flash + directional red incoming-fire arcs.
 
-![Dynamic GTA 6 Weapon Reticles](docs/screenshots/08_custom_reticles.png)
-
 ---
 
 ### 5. Focus Ability, Heat & Evidence System, & Full-Screen Siren Glow
@@ -53,8 +51,8 @@ A next-generation HUD, Interactive 3D World Map, 3D Minimap, Gunplay, and Qualit
 - **Full-Screen Directional Siren Light-Source Aura**: Subtle red/blue radial light-source blooms along the screen edges pointing toward nearby pursuing LCPD units.
 - **LCPD Dispatch Strip**: Live pursuing ground & helicopter unit counter under the top compass.
 
-![Wanted Pursuit with Siren Glow and Evidence Badges](docs/screenshots/09_wanted_siren_glow.png)
-![Focus Ability and Scanner](docs/screenshots/10_focus_scanner.png)
+![Wanted Pursuit with Siren Glow and Evidence Badges](docs/screenshots/08_wanted_siren_glow.png)
+![Focus Ability and Scanner](docs/screenshots/09_focus_scanner.png)
 
 ---
 
@@ -64,8 +62,10 @@ A next-generation HUD, Interactive 3D World Map, 3D Minimap, Gunplay, and Qualit
 - **Personal Car Ownership**: Save any car as `NIKO'S <MODEL>` (persisted across sessions), track it on the compass & maps, and call it to your location anytime.
 - **Additional HUD & QoL Upgrades**: Circular Speedometer ring, Top Compass bar, 3D In-World Street Turn Signs, Phone-style Wet/Storm Weather Alerts, Top-Right Cash with circular green wallet icon + cash change pop-ups, Radio Song/Artist card, Cinematic Wasted/Busted screen, Vehicle Camera Auto-Center, Flip Overturned Cars (`A/D`), Dynamic High-Speed FOV, Remember Weapon on Car Exit, and Passive Health Regen up to 50%.
 
-![Island Crossing Logos](docs/screenshots/11_island_logos.png)
-![Fuel System, Speedometer, and 3D Turn Signs](docs/screenshots/12_driving_fuel_turnsigns.png)
+![Island Crossing Logos](docs/screenshots/10_island_logos.png)
+![Gas Station Refueling and Fuel System](docs/screenshots/11_gas_station_refuel.png)
+![3D In-World Street Turn Signs](docs/screenshots/12_3d_turn_signs.png)
+![Cinematic Wasted and Busted Screen](docs/screenshots/13_wasted_screen.png)
 
 ---
 
