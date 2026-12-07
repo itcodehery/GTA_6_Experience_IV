@@ -1,0 +1,28 @@
+# Build outputs & compiled binaries
+build/
+release/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.asi
+*.dll
+*.zip
+
+# Runtime logs & user save data
+*.log
+GTA6HUD_PersonalCar.ini
+
+# Legacy / unused intermediate assets
+map/liberty_ground.png
+icons/
+radio_icons/.png
+
+# IDE & OS clutter
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+desktop.ini

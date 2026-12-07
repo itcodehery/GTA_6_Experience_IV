@@ -1,0 +1,13 @@
+LIBRARY msvcrt.dll
+EXPORTS
+    _except_handler3
+    _ftol
+    _ftol2
+    _ftol2_sse
+    memcpy
+    memmove
+    memset
+    memchr
+    strstr
+    malloc
+    free
