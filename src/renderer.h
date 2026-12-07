@@ -52,11 +52,11 @@ constexpr DWORD kFvfColor = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
 constexpr DWORD kFvfTex   = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
 enum class FontStyle : int {
-    BebasCaps      = 0,  // Bebas Neue (ALL CAPS) -> Vehicle/Area names, Wheel headers & weapon names
-    Coolvetica     = 1,  // Coolvetica Regular    -> UI text, compass, GPS nav, wheel ammo
-    CoolveticaBold = 2,  // Coolvetica Bold       -> Emphasized UI labels (GPS turn instruction, compass)
-    GtaMoneyAmmo   = 3,  // Pricedown Bl          -> Iconic GTA money & ammo numerals with crisp black outline
-    PricedownTitle = 4,  // Pricedown Bl (large)  -> GTA 6 cinematic Wasted / Busted title (soft shadow, no heavy stroke)
+    BebasCaps      = 0,  // Bayon (ALL CAPS)           -> Vehicle/Area names, Wheel headers & weapon names
+    Coolvetica     = 1,  // Plus Jakarta Sans Regular  -> UI text, compass, GPS nav, wheel ammo
+    CoolveticaBold = 2,  // Plus Jakarta Sans Bold     -> Emphasized UI labels (GPS turn instruction, compass)
+    GtaMoneyAmmo   = 3,  // Pricedown Bl               -> Iconic GTA money & ammo numerals with crisp black outline
+    PricedownTitle = 4,  // Pricedown Bl (large)       -> GTA 6 cinematic Wasted / Busted title (soft shadow, no heavy stroke)
     Count          = 5
 };
 
@@ -98,15 +98,21 @@ public:
     float                 screenH    = 1080.0f;
     uint64_t              frameCount = 0;
 
-    bool hasBebas        = false;
-    bool hasCoolvetica   = false;
-    bool hasCoolveticaHv = false;
+    bool hasBayon        = false;
+    bool hasJakarta      = false;
+    bool hasJakartaBold  = false;
     bool hasPricedown    = false;
     std::vector<std::wstring> loadedFontFiles;
 
     std::unordered_map<std::string, CachedTexture> textCache;
     std::unordered_map<std::string, CachedTexture> imageCache;
     std::vector<Vertex2D> vbuf;
+
+    // Real-time D3D9 GPU Kawase blur ping-pong render targets (for weapon wheel backdrop)
+    IDirect3DTexture9* blurTexA = nullptr;
+    IDirect3DTexture9* blurTexB = nullptr;
+    int                blurW    = 0;
+    int                blurH    = 0;
 
     static std::wstring Utf8ToWide(const std::string& s) {
         if (s.empty()) return L"";
@@ -138,10 +144,10 @@ public:
                 ++loaded;
             }
         };
-        tryLoad("BebasNeue.ttf",    hasBebas);
-        tryLoad("Coolvetica.otf",   hasCoolvetica);
-        tryLoad("CoolveticaHv.otf", hasCoolveticaHv);
-        tryLoad("Pricedown.otf",    hasPricedown);
+        tryLoad("Bayon-Regular.ttf",           hasBayon);
+        tryLoad("PlusJakartaSans-Regular.ttf", hasJakarta);
+        tryLoad("PlusJakartaSans-Bold.ttf",    hasJakartaBold);
+        tryLoad("Pricedown.otf",               hasPricedown);
         return loaded;
     }
 
@@ -160,14 +166,21 @@ public:
             RemoveFontResourceExW(wf.c_str(), FR_PRIVATE, 0);
         }
         loadedFontFiles.clear();
-        hasBebas = hasCoolvetica = hasCoolveticaHv = hasPricedown = false;
+        hasBayon = hasJakarta = hasJakartaBold = hasPricedown = false;
         if (gdiReady) {
             Gdiplus::GdiplusShutdown(gdiToken);
             gdiReady = false;
         }
     }
 
+    void ReleaseBlurTargets() {
+        if (blurTexA) { blurTexA->Release(); blurTexA = nullptr; }
+        if (blurTexB) { blurTexB->Release(); blurTexB = nullptr; }
+        blurW = blurH = 0;
+    }
+
     void OnLostDevice() {
+        ReleaseBlurTargets();
         if (stateBlock) {
             stateBlock->Release();
             stateBlock = nullptr;
@@ -239,6 +252,9 @@ public:
     }
 
     void EndFrame() {
+        if (blurTexA) { blurTexA->Release(); blurTexA = nullptr; }
+        if (blurTexB) { blurTexB->Release(); blurTexB = nullptr; }
+        blurW = blurH = 0;
         if (stateBlock) {
             stateBlock->Apply();
         }
@@ -279,6 +295,144 @@ public:
         };
         SetColorMode();
         device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(Vertex2D));
+    }
+
+    // Real-time D3D9 GPU Frosted-Glass Blur of the live game frame (zero dimming!)
+    // Captures backbuffer via hardware bilinear downsample + 3 ping-pong 4-tap Kawase passes.
+    void DrawBackdropBlur(float alpha) {
+        if (!device || alpha <= 0.01f) return;
+        if (alpha > 1.0f) alpha = 1.0f;
+
+        IDirect3DSurface9* oldRT = nullptr;
+        if (FAILED(device->GetRenderTarget(0, &oldRT)) || !oldRT) return;
+
+        D3DSURFACE_DESC bbDesc{};
+        if (FAILED(oldRT->GetDesc(&bbDesc)) || bbDesc.Width < 32 || bbDesc.Height < 32) {
+            oldRT->Release();
+            return;
+        }
+
+        int tw = std::max(120, static_cast<int>(bbDesc.Width) / 6);
+        int th = std::max(68,  static_cast<int>(bbDesc.Height) / 6);
+
+        if (!blurTexA || !blurTexB || blurW != tw || blurH != th) {
+            if (blurTexA) { blurTexA->Release(); blurTexA = nullptr; }
+            if (blurTexB) { blurTexB->Release(); blurTexB = nullptr; }
+            blurW = blurH = 0;
+            if (SUCCEEDED(device->CreateTexture(tw, th, 1, D3DUSAGE_RENDERTARGET, bbDesc.Format, D3DPOOL_DEFAULT, &blurTexA, nullptr)) &&
+                SUCCEEDED(device->CreateTexture(tw, th, 1, D3DUSAGE_RENDERTARGET, bbDesc.Format, D3DPOOL_DEFAULT, &blurTexB, nullptr))) {
+                blurW = tw;
+                blurH = th;
+            } else {
+                if (blurTexA) { blurTexA->Release(); blurTexA = nullptr; }
+                if (blurTexB) { blurTexB->Release(); blurTexB = nullptr; }
+                oldRT->Release();
+                return;
+            }
+        }
+
+        IDirect3DSurface9* surfA = nullptr;
+        IDirect3DSurface9* surfB = nullptr;
+        if (FAILED(blurTexA->GetSurfaceLevel(0, &surfA)) || FAILED(blurTexB->GetSurfaceLevel(0, &surfB)) || !surfA || !surfB) {
+            if (surfA) surfA->Release();
+            if (surfB) surfB->Release();
+            oldRT->Release();
+            return;
+        }
+
+        // 1) Hardware-accelerated bilinear downsample of live game backbuffer into blurTexA
+        if (FAILED(device->StretchRect(oldRT, nullptr, surfA, nullptr, D3DTEXF_LINEAR))) {
+            surfA->Release();
+            surfB->Release();
+            oldRT->Release();
+            return;
+        }
+
+        D3DVIEWPORT9 oldVp{};
+        device->GetViewport(&oldVp);
+        D3DVIEWPORT9 blurVp{};
+        blurVp.X = 0; blurVp.Y = 0;
+        blurVp.Width  = static_cast<DWORD>(tw);
+        blurVp.Height = static_cast<DWORD>(th);
+        blurVp.MinZ = 0.0f; blurVp.MaxZ = 1.0f;
+
+        // 2) 3 ping-pong 4-tap Kawase blur passes (16-sample tent filter per pass -> silky smooth Gaussian!)
+        const float kRadii[3] = { 0.75f, 1.50f, 2.35f };
+        const float fw = static_cast<float>(tw);
+        const float fh = static_cast<float>(th);
+        const D3DCOLOR kTapCols[4] = {
+            RGBA(255, 255, 255, 64),
+            RGBA(255, 255, 255, 64),
+            RGBA(255, 255, 255, 64),
+            RGBA(255, 255, 255, 63)
+        };
+
+        IDirect3DTexture9* srcTex  = blurTexA;
+        IDirect3DSurface9* dstSurf = surfB;
+        IDirect3DTexture9* dstTex  = blurTexB;
+
+        for (int p = 0; p < 3; ++p) {
+            device->SetRenderTarget(0, dstSurf);
+            device->SetViewport(&blurVp);
+            device->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 0, 0, 0), 1.0f, 0);
+
+            // Additive 4-tap sum (alpha weights sum to 255/255 = 1.000 -> zero brightness loss!)
+            device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+            device->SetRenderState(D3DRS_SRCBLEND,  D3DBLEND_SRCALPHA);
+            device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+            device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+            device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+            device->SetSamplerState(0, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
+            device->SetSamplerState(0, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
+            SetTextureMode(srcTex);
+
+            float du = kRadii[p] / fw;
+            float dv = kRadii[p] / fh;
+            const float offs[4][2] = { { -du, -dv }, { +du, -dv }, { -du, +dv }, { +du, +dv } };
+            for (int t = 0; t < 4; ++t) {
+                float u0 = 0.0f + offs[t][0], v0 = 0.0f + offs[t][1];
+                float u1 = 1.0f + offs[t][0], v1 = 1.0f + offs[t][1];
+                TexVertex2D q[4] = {
+                    { -0.5f,      -0.5f,      0.0f, 1.0f, kTapCols[t], u0, v0 },
+                    { fw - 0.5f,  -0.5f,      0.0f, 1.0f, kTapCols[t], u1, v0 },
+                    { -0.5f,      fh - 0.5f,  0.0f, 1.0f, kTapCols[t], u0, v1 },
+                    { fw - 0.5f,  fh - 0.5f,  0.0f, 1.0f, kTapCols[t], u1, v1 }
+                };
+                device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(TexVertex2D));
+            }
+
+            // Ping-pong swap
+            if (dstTex == blurTexB) {
+                srcTex  = blurTexB;
+                dstSurf = surfA;
+                dstTex  = blurTexA;
+            } else {
+                srcTex  = blurTexA;
+                dstSurf = surfB;
+                dstTex  = blurTexB;
+            }
+        }
+
+        // 3) Restore game backbuffer, viewport, and normal alpha blend, then composite blurred backdrop!
+        device->SetRenderTarget(0, oldRT);
+        device->SetViewport(&oldVp);
+        device->SetRenderState(D3DRS_SRCBLEND,  D3DBLEND_SRCALPHA);
+        device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+
+        D3DCOLOR outCol = RGBA(255, 255, 255, static_cast<uint8_t>(std::round(255.0f * alpha)));
+        TexVertex2D fq[4] = {
+            { -0.5f,           -0.5f,           0.0f, 1.0f, outCol, 0.0f, 0.0f },
+            { screenW - 0.5f,  -0.5f,           0.0f, 1.0f, outCol, 1.0f, 0.0f },
+            { -0.5f,           screenH - 0.5f,  0.0f, 1.0f, outCol, 0.0f, 1.0f },
+            { screenW - 0.5f,  screenH - 0.5f,  0.0f, 1.0f, outCol, 1.0f, 1.0f }
+        };
+        SetTextureMode(srcTex);
+        device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, fq, sizeof(TexVertex2D));
+        device->SetTexture(0, nullptr);
+
+        surfA->Release();
+        surfB->Release();
+        oldRT->Release();
     }
 
     // Filmic D3D9 Multiply Color-Grade Pass: Output = DestColor * lerp(1.0, TintRGB, strength)
@@ -1260,28 +1414,29 @@ public:
         int weight = FW_NORMAL;
         switch (style) {
             case FontStyle::BebasCaps:
-                face   = hasBebas ? L"Bebas Neue" : L"Impact";
+                face   = hasBayon ? L"Bayon" : L"Impact";
                 weight = FW_NORMAL;
                 break;
             case FontStyle::Coolvetica:
-                face   = hasCoolvetica ? L"Coolvetica" : L"Arial";
+                face   = hasJakarta ? L"Plus Jakarta Sans" : L"Arial";
                 weight = FW_NORMAL;
                 break;
             case FontStyle::CoolveticaBold:
-                face   = hasCoolvetica ? L"Coolvetica" : L"Arial";
-                weight = hasCoolvetica ? FW_SEMIBOLD : FW_BOLD;
+                face   = (hasJakartaBold || hasJakarta) ? L"Plus Jakarta Sans" : L"Arial";
+                weight = FW_BOLD;
                 break;
             case FontStyle::GtaMoneyAmmo:
             case FontStyle::PricedownTitle:
                 // Authentic GTA Logo font (Pricedown Bl) for Cash, Ammo, & Wasted/Busted!
-                face   = hasPricedown ? L"Pricedown Bl" : (hasCoolveticaHv ? L"Coolvetica Heavy Comp" : L"Impact");
+                face   = hasPricedown ? L"Pricedown Bl" : L"Impact";
                 weight = FW_NORMAL;
                 break;
             default:
                 break;
         }
 
-        return RasterizeGdiText(key, wtext, face, szInt, weight);
+        bool normalizeBaseline = (style != FontStyle::GtaMoneyAmmo && style != FontStyle::PricedownTitle);
+        return RasterizeGdiText(key, wtext, face, szInt, weight, normalizeBaseline);
     }
 
     float MeasureTextWidth(const std::string& text, FontStyle style, float pixelSize) {
@@ -1384,7 +1539,7 @@ public:
 private:
     // Supersampled Win32 GDI Rasterizer -> box-filter downsample to exact 1:1 texels!
     // Eliminates ALL small-size GDI/CFF .otf pixelation and renders razor-sharp smooth typography!
-    const CachedTexture* RasterizeGdiText(const std::string& key, const std::wstring& wtext, const wchar_t* face, int szPx, int weight) {
+    const CachedTexture* RasterizeGdiText(const std::string& key, const std::wstring& wtext, const wchar_t* face, int szPx, int weight, bool normalizeBaseline = false) {
         HDC hdc = CreateCompatibleDC(nullptr);
         if (!hdc) return nullptr;
 
@@ -1404,10 +1559,27 @@ private:
         SIZE hiSz{};
         GetTextExtentPoint32W(hdc, wtext.c_str(), static_cast<int>(wtext.size()), &hiSz);
 
+        // Normalize tall internal leading (e.g. Bayon Khmer metrics & Plus Jakarta Sans)
+        // so the visual baseline & cap-top match the HUD's 0.90*px layout metrics!
+        int excessAscentHi = 0;
+        int effHiH = static_cast<int>(hiSz.cy);
+        if (normalizeBaseline) {
+            TEXTMETRICW tm{};
+            if (GetTextMetricsW(hdc, &tm)) {
+                int targetAscentHi = static_cast<int>(std::round(hiPx * 0.90f));
+                if (tm.tmAscent > targetAscentHi) {
+                    excessAscentHi = tm.tmAscent - targetAscentHi;
+                }
+                int trimmedH = static_cast<int>(hiSz.cy) - excessAscentHi;
+                int maxLatinH = static_cast<int>(std::round(hiPx * 1.28f));
+                effHiH = std::max(hiPx, std::min(trimmedH, maxLatinH));
+            }
+        }
+
         int padX = std::max(4, szPx / 4);
         int padY = std::max(3, szPx / 16);
         int advW = std::max(2, (static_cast<int>(hiSz.cx) + kSuper / 2) / kSuper);
-        int txtH = std::max(2, (static_cast<int>(hiSz.cy) + kSuper - 1) / kSuper);
+        int txtH = std::max(2, (effHiH + kSuper - 1) / kSuper);
         int w    = std::min(1536, std::max(4, advW + padX * 2));
         int h    = std::min(384,  std::max(4, txtH + padY * 2));
         int hiW  = w * kSuper;
@@ -1434,7 +1606,7 @@ private:
         std::memset(dibBits, 0, static_cast<size_t>(hiW) * static_cast<size_t>(hiH) * 4);
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(255, 255, 255));
-        TextOutW(hdc, padX * kSuper, padY * kSuper, wtext.c_str(), static_cast<int>(wtext.size()));
+        TextOutW(hdc, padX * kSuper, padY * kSuper - excessAscentHi, wtext.c_str(), static_cast<int>(wtext.size()));
         GdiFlush();
 
         IDirect3DTexture9* tex = nullptr;

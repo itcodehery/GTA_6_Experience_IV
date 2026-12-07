@@ -7,6 +7,7 @@ release/
 *.pdb
 *.ilk
 *.asi
+!GTA6HUD.asi
 *.dll
 *.zip
 

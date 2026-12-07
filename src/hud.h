@@ -421,7 +421,7 @@ public:
     float    vehSwapCooldown     = 0.0f;
     float    vehSwapToastTimer   = 0.0f;
     std::atomic<int> pendingWantedLevel{ -1 };
-    GTA4::PoliceUnitInfo policeUnits[24]{};
+    GTA4::PoliceUnitInfo policeUnits[48]{};
     int      policeUnitCount     = 0;
 
     // v11: GTA 6 Contextual Vehicle Fuel System
@@ -572,7 +572,7 @@ public:
         }
         renderMapCops.reserve(static_cast<size_t>(policeUnitCount));
         for (int i = 0; i < policeUnitCount; ++i) {
-            renderMapCops.push_back({ policeUnits[i].pos.x, policeUnits[i].pos.y, policeUnits[i].pos.z, policeUnits[i].isAir });
+            renderMapCops.push_back({ policeUnits[i].pos.x, policeUnits[i].pos.y, policeUnits[i].pos.z, policeUnits[i].isAir, policeUnits[i].isOnFoot });
         }
     }
 
@@ -2442,12 +2442,14 @@ public:
             state.wantedEvading = natives.playerHasGreyedOutStars &&
                 (natives.Invoke<uint32_t>(natives.playerHasGreyedOutStars, playerId) != 0);
             policePollAccum += dt;
-            if (policePollAccum >= 0.25f || state.wantedLevel != prevWantedLevel) {
+            if (policePollAccum >= 0.15f || state.wantedLevel != prevWantedLevel) {
                 policePollAccum = 0.0f;
                 int gUnits = 0, aUnits = 0, uCount = 0;
                 natives.ScanNearbyPoliceSEH(state.pos, state.inVehicle, state.wantedLevel,
                     policeGroundHashes, 12, policeAirHashes, 3, gUnits, aUnits,
-                    policeUnits, 24, &uCount);
+                    policeUnits, 48, &uCount);
+                natives.ScanNearbyCopPedsSEH(ped, state.pos,
+                    copPedHashes, 10, policeUnits, 48, uCount);
                 state.policeGroundUnits = gUnits;
                 state.policeAirUnits    = aUnits;
                 policeUnitCount         = uCount;
@@ -4011,6 +4013,7 @@ public:
         if (cfg.showKillMarker  && killFlashTimer > 0.001f && !wheelOpen) DrawKillMarker(S);
 
         if (wheelAlpha > 0.01f) DrawWeaponWheelBackdrop(S);
+        else gfx.ReleaseBlurTargets();
         statusBarsBottomY = 26.0f * S;
         if (cfg.showStatusBars) DrawDynamicStatusBars(S);
         if (cfg.showCustomTooltips && tooltipAlpha > 0.01f) DrawCustomTooltip(S);
@@ -5737,8 +5740,7 @@ private:
     // =========================================================================
     void DrawWeaponWheelBackdrop(float S) {
         (void)S;
-        gfx.DrawRect(0.0f, 0.0f, gfx.screenW, gfx.screenH,
-            UI::RGBA(8, 10, 14, static_cast<uint8_t>(142 * wheelAlpha)));
+        gfx.DrawBackdropBlur(wheelAlpha);
     }
 
     // =========================================================================
@@ -5781,9 +5783,6 @@ private:
         float wx0 = cx - tabW - gap * 0.5f;
         gfx.DrawRoundedRect(wx0, hdrY, tabW, tabH, pillR,
             onItems ? kDarkBg : UI::RGBA(238, 241, 246, static_cast<uint8_t>(245 * a)), 8);
-        if (!onItems) {
-            gfx.DrawRect(wx0 + 14.0f * S, hdrY + tabH - 3.0f * S, tabW - 28.0f * S, 3.0f * S, kGold);
-        }
         gfx.DrawText("WEAPONS", wx0 + tabW * 0.5f, hdrY + 6.5f * S, UI::FontStyle::BebasCaps, 21.0f * S,
             onItems ? kMuted : UI::RGBA(15, 18, 23, static_cast<uint8_t>(255 * a)), UI::Align::Center, false);
 
@@ -5791,9 +5790,6 @@ private:
         float ix0 = cx + gap * 0.5f;
         gfx.DrawRoundedRect(ix0, hdrY, tabW, tabH, pillR,
             onItems ? UI::RGBA(238, 241, 246, static_cast<uint8_t>(245 * a)) : kDarkBg, 8);
-        if (onItems) {
-            gfx.DrawRect(ix0 + 14.0f * S, hdrY + tabH - 3.0f * S, tabW - 28.0f * S, 3.0f * S, kGold);
-        }
         gfx.DrawText("ITEMS", ix0 + tabW * 0.5f, hdrY + 6.5f * S, UI::FontStyle::BebasCaps, 21.0f * S,
             onItems ? UI::RGBA(15, 18, 23, static_cast<uint8_t>(255 * a)) : kMuted, UI::Align::Center, false);
 

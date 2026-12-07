@@ -30,7 +30,7 @@ A next-generation HUD, Interactive 3D World Map, 3D Minimap, Gunplay, and Qualit
 ---
 
 ### 3. Borderless Weapon & Items Switcher (`Hold TAB`)
-- Sleek, completely **borderless** circular Weapon & Items wheel styled with your selected GTA color theme.
+- Sleek, completely **borderless** circular Weapon & Items wheel over a **real-time GPU frosted-glass background blur**, styled with your selected GTA color theme and **HD native GTA IV weapon icons**.
 - **`Q` / `E`** flips between **WEAPONS** and **ITEMS**; **Mouse Scroll** cycles smoothly between weapons in the same slot (e.g. Unarmed ↔ Baseball Bat).
 - **6-Slot Items Wheel**: **Zombix** (quick heal with diminishing tolerance), **Trauma Kit** (full heal with cooldown), **Save Car**, **Call Car**, **Engine On/Off**, and **Trunk Open/Close**.
 
@@ -91,22 +91,24 @@ A next-generation HUD, Interactive 3D World Map, 3D Minimap, Gunplay, and Qualit
 
 ---
 
-## Installation
+## Installation (Prebuilt — No Compiling Required)
 
 1. Requires **GTA IV: The Complete Edition (1.2.0.43)** with an ASI loader (e.g. Ultimate ASI Loader / FusionFix).
-2. Build `GTA6HUD.asi` by running `build.bat` (requires MSVC x86 Build Tools).
-3. Copy into your GTA IV `plugins\` directory:
-   - `build\GTA6HUD.asi` → `plugins\GTA6HUD.asi`
+2. Download this repository (or clone it) and copy the prebuilt plugin and assets directly into your GTA IV `plugins\` directory:
+   - `GTA6HUD.asi` → `plugins\GTA6HUD.asi`
    - `GTA6HUD.ini` → `plugins\GTA6HUD.ini`
    - `fonts\` → `plugins\GTA6HUD\fonts\`
    - `icons_clean\` → `plugins\GTA6HUD\icons\`
    - `radio_icons\` → `plugins\GTA6HUD\radio\`
    - `islands\` → `plugins\GTA6HUD\islands\`
    - `map\` → `plugins\GTA6HUD\map\`
+3. Launch GTA IV — no build tools required!
 
 ---
 
-## Building from Source
+## Building from Source (Optional — For Developers)
+
+Only needed if you modify the C++ source in `src/`:
 
 ```bat
 build.bat

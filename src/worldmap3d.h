@@ -94,6 +94,7 @@ struct MapMarker {
 struct PoliceBlip3D {
     float x, y, z;
     bool  isAir;
+    bool  isOnFoot;
 };
 
 struct GpsPoint2D {
@@ -1535,10 +1536,16 @@ public:
                         if (copUnits[i].isAir) {
                             gfx.DrawCircle(sx, sy2, 9.5f * rtScale, UI::RGBA(10, 14, 20, 235), 16);
                             gfx.DrawHeliIcon(sx, sy2, 14.5f * rtScale, cCol, animSec * 14.0f);
+                        } else if (copUnits[i].isOnFoot) {
+                            // On-foot cop blip: crisp flashing red/blue dot like 2D minimap
+                            gfx.DrawCircle(sx, sy2, 6.4f * rtScale, UI::WithAlpha(cCol, 0.34f), 12);
+                            gfx.DrawCircle(sx, sy2, 4.6f * rtScale, UI::RGBA(8, 10, 14, 245), 12);
+                            gfx.DrawCircle(sx, sy2, 3.3f * rtScale, cCol, 12);
                         } else {
-                            gfx.DrawCircle(sx, sy2, 8.8f * rtScale, UI::WithAlpha(cCol, 0.40f), 14);
-                            gfx.DrawCircle(sx, sy2, 5.6f * rtScale, UI::RGBA(10, 12, 16, 240), 14);
-                            gfx.DrawCircle(sx, sy2, 4.1f * rtScale, cCol, 14);
+                            // Cop car blip: slightly larger flashing red/blue beacon
+                            gfx.DrawCircle(sx, sy2, 9.4f * rtScale, UI::WithAlpha(cCol, 0.42f), 14);
+                            gfx.DrawCircle(sx, sy2, 6.2f * rtScale, UI::RGBA(8, 10, 14, 245), 14);
+                            gfx.DrawCircle(sx, sy2, 4.7f * rtScale, cCol, 14);
                         }
                     }
                 }

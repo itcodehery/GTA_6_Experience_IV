@@ -1274,11 +1274,11 @@ DWORD WINAPI InitThread(LPVOID) {
     Log("GTA6HUD v10.0 initializing for GTA IV Complete Edition...");
     g_hud = new GTA6Hud();
     g_hud->Init(g_iniPath, pluginDir);
-    Log("Loaded %d custom font(s): Bebas=%d Coolvetica=%d CoolveticaHv=%d Pricedown=%d | PedPool=%d VehPool=%d",
+    Log("Loaded %d custom font(s): Bayon=%d Jakarta=%d JakartaBold=%d Pricedown=%d | PedPool=%d VehPool=%d",
         g_hud->loadedFontCount,
-        g_hud->gfx.hasBebas ? 1 : 0,
-        g_hud->gfx.hasCoolvetica ? 1 : 0,
-        g_hud->gfx.hasCoolveticaHv ? 1 : 0,
+        g_hud->gfx.hasBayon ? 1 : 0,
+        g_hud->gfx.hasJakarta ? 1 : 0,
+        g_hud->gfx.hasJakartaBold ? 1 : 0,
         g_hud->gfx.hasPricedown ? 1 : 0,
         (g_hud->natives.ppPedPool && g_hud->natives.fnPedPoolGetAt) ? 1 : 0,
         (g_hud->natives.ppVehPool && g_hud->natives.pModelInfoPtrs) ? 1 : 0);
@@ -1312,29 +1312,33 @@ DWORD WINAPI InitThread(LPVOID) {
 
 } // namespace
 
-BOOL WINAPI DllMain(HMODULE hModule, DWORD reason, LPVOID) {
+BOOL WINAPI DllMain(HMODULE hModule, DWORD reason, LPVOID lpvReserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_hModule = hModule;
         DisableThreadLibraryCalls(hModule);
         g_hThread = CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr);
     } else if (reason == DLL_PROCESS_DETACH) {
         g_shuttingDown.store(true);
-        UnhookDeviceVTable();
-        UnhookDirectInputMouse();
-        if (g_radarTileHooked && g_radarTileVtable && g_origRadarTileExec) {
-            DWORD oldProt = 0;
-            if (VirtualProtect(&g_radarTileVtable[1], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProt)) {
-                g_radarTileVtable[1] = reinterpret_cast<void*>(g_origRadarTileExec);
-                DWORD tmp = 0;
-                VirtualProtect(&g_radarTileVtable[1], sizeof(void*), oldProt, &tmp);
+        // Only unhook / release COM & GDI+ on explicit FreeLibrary (lpvReserved == nullptr).
+        // During process termination, d3d9.dll / gdiplus.dll may already be torn down under loader lock.
+        if (lpvReserved == nullptr) {
+            UnhookDeviceVTable();
+            UnhookDirectInputMouse();
+            if (g_radarTileHooked && g_radarTileVtable && g_origRadarTileExec) {
+                DWORD oldProt = 0;
+                if (VirtualProtect(&g_radarTileVtable[1], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProt)) {
+                    g_radarTileVtable[1] = reinterpret_cast<void*>(g_origRadarTileExec);
+                    DWORD tmp = 0;
+                    VirtualProtect(&g_radarTileVtable[1], sizeof(void*), oldProt, &tmp);
+                }
+                g_radarTileHooked = false;
             }
-            g_radarTileHooked = false;
-        }
-        if (g_hud) g_hud->RestoreBaseRadarRect();
-        RestoreAllPatches();
-        if (g_hud) {
-            g_hud->worldMap.OnLostDevice();
-            g_hud->gfx.Shutdown();
+            if (g_hud) g_hud->RestoreBaseRadarRect();
+            RestoreAllPatches();
+            if (g_hud) {
+                g_hud->worldMap.OnLostDevice();
+                g_hud->gfx.Shutdown();
+            }
         }
         if (g_hThread) { CloseHandle(g_hThread); g_hThread = nullptr; }
     }

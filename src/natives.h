@@ -163,6 +163,7 @@ struct PoliceUnitInfo {
     Vec3  pos;
     float dist;
     bool  isAir;
+    bool  isOnFoot;
 };
 
 struct ScannedPedInfo {
@@ -543,7 +544,7 @@ struct NativeTable {
                     }
                 }
                 if (counted && outUnits && outUnitCount && *outUnitCount < maxUnits) {
-                    outUnits[*outUnitCount] = { { vx, vy, vz }, std::sqrt(d2), isAir };
+                    outUnits[*outUnitCount] = { { vx, vy, vz }, std::sqrt(d2), isAir, false };
                     ++(*outUnitCount);
                 }
             }
@@ -551,6 +552,74 @@ struct NativeTable {
             outGroundUnits = 0;
             outAirUnits    = 0;
             if (outUnitCount) *outUnitCount = 0;
+        }
+    }
+
+    // Safe live scan of CPedPool for living cops on foot (appends to outUnits, skipping cops inside already-found cop cars!)
+    void ScanNearbyCopPedsSEH(uint32_t playerPedHandle, const Vec3& playerPos,
+                              const uint32_t* copPedHashes, int numCopPedHashes,
+                              PoliceUnitInfo* outUnits, int maxUnits, int& ioUnitCount) const {
+        if (!ppPedPool || !fnPedPoolGetAt || !pModelInfoPtrs || !copPedHashes || numCopPedHashes <= 0) return;
+        if (!outUnits || ioUnitCount >= maxUnits) return;
+        int vehCount = ioUnitCount;
+        __try {
+            void* poolRaw = *ppPedPool;
+            if (!poolRaw) return;
+            void* playerPtr = (playerPedHandle != 0) ? fnPedPoolGetAt(poolRaw, playerPedHandle) : nullptr;
+
+            const uint8_t* pool     = reinterpret_cast<const uint8_t*>(poolRaw);
+            const uint8_t* objects  = *reinterpret_cast<const uint8_t* const*>(pool + 0x00);
+            const uint8_t* flags    = *reinterpret_cast<const uint8_t* const*>(pool + 0x04);
+            int32_t        maxCount = *reinterpret_cast<const int32_t*>(pool + 0x08);
+            int32_t        elemSize = *reinterpret_cast<const int32_t*>(pool + 0x0C);
+            if (!objects || !flags || maxCount <= 0 || maxCount > 512 || elemSize < 0x100 || elemSize > 0x4000) {
+                return;
+            }
+
+            for (int32_t i = 0; i < maxCount && ioUnitCount < maxUnits; ++i) {
+                uint8_t fl = flags[i];
+                if (fl & 0x80) continue;
+                const uint8_t* ped = objects + static_cast<size_t>(i) * static_cast<size_t>(elemSize);
+                if (ped == playerPtr) continue;
+
+                int16_t modelIdx = *reinterpret_cast<const int16_t*>(ped + 0x2E);
+                if (modelIdx < 0 || modelIdx >= 31000) continue;
+                const uint8_t* mi = reinterpret_cast<const uint8_t*>(pModelInfoPtrs[modelIdx]);
+                if (!mi) continue;
+                uint32_t hash = *reinterpret_cast<const uint32_t*>(mi + 0x3C);
+
+                bool isCop = false;
+                for (int k = 0; k < numCopPedHashes; ++k) {
+                    if (hash == copPedHashes[k]) { isCop = true; break; }
+                }
+                if (!isCop) continue;
+
+                const float* mat = *reinterpret_cast<const float* const*>(ped + 0x20);
+                if (!mat) continue;
+                float px = mat[12], py = mat[13], pz = mat[14];
+                if (px < -10000.0f || px > 10000.0f || py < -10000.0f || py > 10000.0f) continue;
+
+                float dx = px - playerPos.x;
+                float dy = py - playerPos.y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 > 210.0f * 210.0f) continue;
+
+                uint32_t handle = (static_cast<uint32_t>(i) << 8) | static_cast<uint32_t>(fl);
+                if (isCharDead && Invoke<uint32_t>(isCharDead, handle) != 0) continue;
+
+                // Skip cops sitting inside an already-tracked police vehicle so we don't double-draw
+                bool insideVeh = false;
+                for (int v = 0; v < vehCount; ++v) {
+                    float vdx = px - outUnits[v].pos.x;
+                    float vdy = py - outUnits[v].pos.y;
+                    if (vdx * vdx + vdy * vdy < 12.25f) { insideVeh = true; break; }
+                }
+                if (insideVeh) continue;
+
+                outUnits[ioUnitCount++] = { { px, py, pz }, std::sqrt(d2), false, true };
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            // Keep already-collected vehicle units intact
         }
     }
 
