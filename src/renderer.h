@@ -258,9 +258,9 @@ public:
         if (stateBlock) {
             stateBlock->Apply();
         }
-        if (textCache.size() > 260) {
+        if (textCache.size() > 120) {
             for (auto it = textCache.begin(); it != textCache.end(); ) {
-                if (frameCount - it->second.lastUsedFrame > 600) {
+                if (frameCount - it->second.lastUsedFrame > 240) {
                     if (it->second.tex) it->second.tex->Release();
                     it = textCache.erase(it);
                 } else {

@@ -88,6 +88,11 @@ struct MapMarker {
     MarkerKind  kind = MarkerKind::Other;
     D3DCOLOR    color = D3DCOLOR_ARGB(255, 255, 255, 255);
     std::string label;
+    std::string subtitle;
+    std::string description;
+    std::string detailLabel;
+    std::string detailValue;
+    bool        detailIsCash = false;
     char        letter = 0;
 };
 
@@ -489,6 +494,175 @@ public:
         }
     }
 
+    // Bulletproof 3D->2D (D3DFVF_XYZRHW) clipped triangle rasterizer:
+    // Works 100% identically on EVERY D3D9 driver, wrapper, DXVK, and PureDevice (never turns black!)
+    void DrawTris3DAs2D(UI::Renderer& gfx, const Mat4& vp, float vpX, float vpY, float vpW, float vpH,
+                        const std::vector<Vertex3D>& src) {
+        if (src.size() < 3 || !gfx.device) return;
+        struct ClipV { float x, y, z, w; D3DCOLOR col; };
+        auto toClip = [&](const Vertex3D& v) -> ClipV {
+            return {
+                v.x * vp.m[0][0] + v.y * vp.m[1][0] + v.z * vp.m[2][0] + vp.m[3][0],
+                v.x * vp.m[0][1] + v.y * vp.m[1][1] + v.z * vp.m[2][1] + vp.m[3][1],
+                v.x * vp.m[0][2] + v.y * vp.m[1][2] + v.z * vp.m[2][2] + vp.m[3][2],
+                v.x * vp.m[0][3] + v.y * vp.m[1][3] + v.z * vp.m[2][3] + vp.m[3][3],
+                v.color
+            };
+        };
+        auto toScreen = [&](const ClipV& c) -> UI::Vertex2D {
+            float invW = 1.0f / std::max(c.w, 0.001f);
+            float sx = vpX + (c.x * invW * 0.5f + 0.5f) * vpW - 0.5f;
+            float sy = vpY + (0.5f - c.y * invW * 0.5f) * vpH - 0.5f;
+            return { sx, sy, 0.0f, 1.0f, c.col };
+        };
+
+        constexpr float kNearW = 2.0f;
+        static std::vector<UI::Vertex2D> out2D;
+        out2D.clear();
+        out2D.reserve(src.size());
+
+        const size_t n = (src.size() / 3) * 3;
+        for (size_t i = 0; i < n; i += 3) {
+            ClipV inV[3] = { toClip(src[i]), toClip(src[i + 1]), toClip(src[i + 2]) };
+            // Fast reject if all 3 vertices behind near plane
+            if (inV[0].w < kNearW && inV[1].w < kNearW && inV[2].w < kNearW) continue;
+            // Fast accept if all 3 vertices in front of near plane
+            if (inV[0].w >= kNearW && inV[1].w >= kNearW && inV[2].w >= kNearW) {
+                out2D.push_back(toScreen(inV[0]));
+                out2D.push_back(toScreen(inV[1]));
+                out2D.push_back(toScreen(inV[2]));
+                continue;
+            }
+            // Sutherland-Hodgman clip against w >= kNearW (produces 3 or 4 verts -> 1 or 2 tris)
+            ClipV poly[4];
+            int pc = 0;
+            for (int e = 0; e < 3; ++e) {
+                const ClipV& a = inV[e];
+                const ClipV& b = inV[(e + 1) % 3];
+                bool aIn = (a.w >= kNearW);
+                bool bIn = (b.w >= kNearW);
+                if (aIn) poly[pc++] = a;
+                if (aIn != bIn) {
+                    float t = (kNearW - a.w) / (b.w - a.w);
+                    poly[pc++] = {
+                        a.x + (b.x - a.x) * t,
+                        a.y + (b.y - a.y) * t,
+                        a.z + (b.z - a.z) * t,
+                        kNearW,
+                        aIn ? a.col : b.col
+                    };
+                }
+            }
+            if (pc >= 3) {
+                out2D.push_back(toScreen(poly[0]));
+                out2D.push_back(toScreen(poly[1]));
+                out2D.push_back(toScreen(poly[2]));
+            }
+            if (pc == 4) {
+                out2D.push_back(toScreen(poly[0]));
+                out2D.push_back(toScreen(poly[2]));
+                out2D.push_back(toScreen(poly[3]));
+            }
+        }
+
+        if (out2D.size() < 3) return;
+        gfx.SetColorMode();
+        constexpr size_t kMaxVerts = 24000;
+        size_t total = (out2D.size() / 3) * 3;
+        for (size_t off = 0; off < total; off += kMaxVerts) {
+            size_t cnt = std::min(kMaxVerts, total - off);
+            cnt = (cnt / 3) * 3;
+            if (cnt >= 3) {
+                gfx.device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(cnt / 3), out2D.data() + off, sizeof(UI::Vertex2D));
+            }
+        }
+    }
+
+    // 1) Textured Ground Plane (Dark or Light Liberty City map!) — rendered via clipped D3DFVF_XYZRHW grid!
+    void DrawGroundGrid2D(UI::Renderer& gfx, IDirect3DTexture9* tex, const Mat4& vp,
+                          float vpX, float vpY, float vpW, float vpH, D3DCOLOR tint) {
+        if (!tex || !gfx.device) return;
+        constexpr int kN = 28;
+        struct ClipT { float x, y, z, w, u, v; };
+        auto toClip = [&](float wx, float wy, float u, float v) -> ClipT {
+            return {
+                wx * vp.m[0][0] + wy * vp.m[1][0] + vp.m[3][0],
+                wx * vp.m[0][1] + wy * vp.m[1][1] + vp.m[3][1],
+                wx * vp.m[0][2] + wy * vp.m[1][2] + vp.m[3][2],
+                wx * vp.m[0][3] + wy * vp.m[1][3] + vp.m[3][3],
+                u, v
+            };
+        };
+        auto toScreen = [&](const ClipT& c) -> UI::TexVertex2D {
+            float invW = 1.0f / std::max(c.w, 0.001f);
+            float sx = vpX + (c.x * invW * 0.5f + 0.5f) * vpW - 0.5f;
+            float sy = vpY + (0.5f - c.y * invW * 0.5f) * vpH - 0.5f;
+            return { sx, sy, 0.0f, invW, tint, c.u, c.v };
+        };
+
+        constexpr float kNearW = 2.0f;
+        static std::vector<UI::TexVertex2D> tris;
+        tris.clear();
+        tris.reserve(kN * kN * 6);
+
+        auto emitClippedTri = [&](const ClipT& a0, const ClipT& a1, const ClipT& a2) {
+            ClipT inV[3] = { a0, a1, a2 };
+            if (inV[0].w < kNearW && inV[1].w < kNearW && inV[2].w < kNearW) return;
+            if (inV[0].w >= kNearW && inV[1].w >= kNearW && inV[2].w >= kNearW) {
+                tris.push_back(toScreen(inV[0]));
+                tris.push_back(toScreen(inV[1]));
+                tris.push_back(toScreen(inV[2]));
+                return;
+            }
+            ClipT poly[4];
+            int pc = 0;
+            for (int e = 0; e < 3; ++e) {
+                const ClipT& a = inV[e];
+                const ClipT& b = inV[(e + 1) % 3];
+                bool aIn = (a.w >= kNearW), bIn = (b.w >= kNearW);
+                if (aIn) poly[pc++] = a;
+                if (aIn != bIn) {
+                    float t = (kNearW - a.w) / (b.w - a.w);
+                    poly[pc++] = {
+                        a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+                        a.z + (b.z - a.z) * t, kNearW,
+                        a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t
+                    };
+                }
+            }
+            if (pc >= 3) { tris.push_back(toScreen(poly[0])); tris.push_back(toScreen(poly[1])); tris.push_back(toScreen(poly[2])); }
+            if (pc == 4) { tris.push_back(toScreen(poly[0])); tris.push_back(toScreen(poly[2])); tris.push_back(toScreen(poly[3])); }
+        };
+
+        for (int gy = 0; gy < kN; ++gy) {
+            float v0 = static_cast<float>(gy) / kN;
+            float v1 = static_cast<float>(gy + 1) / kN;
+            float wy0 = worldMaxY + (worldMinY - worldMaxY) * v0;
+            float wy1 = worldMaxY + (worldMinY - worldMaxY) * v1;
+            for (int gx = 0; gx < kN; ++gx) {
+                float u0 = static_cast<float>(gx) / kN;
+                float u1 = static_cast<float>(gx + 1) / kN;
+                float wx0 = worldMinX + (worldMaxX - worldMinX) * u0;
+                float wx1 = worldMinX + (worldMaxX - worldMinX) * u1;
+                ClipT c00 = toClip(wx0, wy0, u0, v0);
+                ClipT c10 = toClip(wx1, wy0, u1, v0);
+                ClipT c01 = toClip(wx0, wy1, u0, v1);
+                ClipT c11 = toClip(wx1, wy1, u1, v1);
+                emitClippedTri(c00, c10, c11);
+                emitClippedTri(c00, c11, c01);
+            }
+        }
+        if (tris.size() < 3) return;
+        gfx.SetTextureMode(tex);
+        gfx.device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
+        gfx.device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        gfx.device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+        gfx.device->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 8);
+        gfx.device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        gfx.device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+        gfx.device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(tris.size() / 3), tris.data(), sizeof(UI::TexVertex2D));
+    }
+
     // Shared 3D Ground + Multi-Tier Architectural Buildings renderer (used by BOTH Fullscreen Map & 3D Minimap!)
     void Render3DTerrainAndBuildings(UI::Renderer& gfx, bool isDark,
                                      float vpX, float vpY, float vpW, float vpH,
@@ -498,7 +672,8 @@ public:
                                      int maxBuildings, bool drawEdges,
                                      float heightMul, uint8_t bldAlpha, bool drawGpsOnTop,
                                      const std::vector<GpsPoint2D>& gpsRoute, float gpsWidthPx, D3DCOLOR gpsCol,
-                                     const GtaThemePalette* mapTheme = nullptr) {
+                                     const GtaThemePalette* mapTheme = nullptr,
+                                     bool fadeGpsBehindPlayer = false, float fadePlayerX = 0.0f, float fadePlayerY = 0.0f) {
         IDirect3DDevice9* dev = gfx.device;
         if (!dev) return;
 
@@ -508,52 +683,52 @@ public:
         std::memcpy(&d3dView,  &view, sizeof(D3DMATRIX));
         std::memcpy(&d3dProj,  &proj, sizeof(D3DMATRIX));
 
+        dev->SetVertexShader(nullptr);
+        dev->SetPixelShader(nullptr);
         dev->SetTransform(D3DTS_WORLD, &d3dWorld);
         dev->SetTransform(D3DTS_VIEW, &d3dView);
         dev->SetTransform(D3DTS_PROJECTION, &d3dProj);
         dev->SetRenderState(D3DRS_LIGHTING, FALSE);
+        dev->SetRenderState(D3DRS_COLORVERTEX, TRUE);
+        dev->SetRenderState(D3DRS_DIFFUSEMATERIALSOURCE, D3DMCS_COLOR1);
+        dev->SetRenderState(D3DRS_AMBIENTMATERIALSOURCE, D3DMCS_COLOR1);
+        dev->SetRenderState(D3DRS_SPECULARENABLE, FALSE);
+        dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
+        dev->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
+        dev->SetRenderState(D3DRS_VERTEXBLEND, D3DVBF_DISABLE);
+        dev->SetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE, FALSE);
+        dev->SetRenderState(D3DRS_SHADEMODE, D3DSHADE_GOURAUD);
         dev->SetRenderState(D3DRS_ZENABLE, FALSE);
         dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
         dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
         dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
         dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
         dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+        dev->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+        dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+        dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+        dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 
-        // 1) Textured Ground Plane (Dark or Light Liberty City map!)
+        // 1) Textured Ground Plane (Dark or Light Liberty City map!) via bulletproof clipped D3DFVF_XYZRHW grid!
         const std::string& pngPath = isDark ? darkGroundPngPath : lightGroundPngPath;
         const UI::CachedTexture* groundTex = gfx.LoadImagePNG(pngPath);
         if (groundTex && groundTex->tex) {
-            dev->SetTexture(0, groundTex->tex);
-            dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-            dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-            dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
-            dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-            dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-            dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
-            dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-            dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
-            dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
-            dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
-            dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
-            dev->SetFVF(kFvf3DTex);
-
             D3DCOLOR gTint = (isDark && mapTheme) ? mapTheme->mapGroundTint : UI::RGBA(255, 255, 255, 255);
-            TexVertex3D gq[4] = {
-                { worldMinX, worldMaxY, 0.0f, gTint, 0.0f, 0.0f },
-                { worldMaxX, worldMaxY, 0.0f, gTint, 1.0f, 0.0f },
-                { worldMinX, worldMinY, 0.0f, gTint, 0.0f, 1.0f },
-                { worldMaxX, worldMinY, 0.0f, gTint, 1.0f, 1.0f }
-            };
-            dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, gq, sizeof(TexVertex3D));
+            DrawGroundGrid2D(gfx, groundTex->tex, vp, vpX, vpY, vpW, vpH, gTint);
         }
 
-        // 1b) Infinite-Resolution 3D Vector Road Ribbons (LOD-culled & capped to prevent D3D9 MaxPrimitiveCount overflow!)
-        // Beyond 1450m zoom, the crisp vector-baked ground PNG already shows every road cleanly at zero triangle cost.
-        if (!roads.empty() && focusDist < 1450.0f) {
-            float rCull = std::min(1550.0f, focusDist * 2.1f + 360.0f);
+        // 1b) Infinite-Resolution 3D Vector Road Ribbons (tight minimap cull + dedicated curb/fill budgets -> ZERO flicker!)
+        if (!roads.empty() && focusDist < 2600.0f) {
+            float rCull = (focusDist < 450.0f)
+                ? (focusDist * 1.45f + 160.0f)
+                : std::min(2200.0f, focusDist * 1.9f + 380.0f);
             float rCull2 = rCull * rCull;
             roadVerts.clear();
-            constexpr size_t kMaxRoadVerts = 45000; // 15,000 triangles max (zero heap growth!)
+            constexpr size_t kMaxCurbVerts = 20000;
+            constexpr size_t kMaxRoadVerts = 45000; // 15,000 triangles max (zero heap bloat!)
 
             D3DCOLOR curbSt  = isDark ? UI::RGBA(14, 18, 24, 235)   : UI::RGBA(116, 126, 138, 235);
             D3DCOLOR fillSt  = (isDark && mapTheme) ? mapTheme->mapRoad    : (isDark ? UI::RGBA(68, 82, 100, 248)  : UI::RGBA(250, 252, 255, 252));
@@ -561,8 +736,8 @@ public:
             D3DCOLOR curbHwy = isDark ? UI::RGBA(20, 22, 26, 230)   : UI::RGBA(176, 146, 72, 245);
             D3DCOLOR fillHwy = (isDark && mapTheme) ? mapTheme->mapHighway : (isDark ? UI::RGBA(182, 142, 60, 252) : UI::RGBA(244, 214, 124, 255));
 
-            auto emitRoadQuad = [&](float x0, float y0, float x1, float y1, float hw, float z, D3DCOLOR col) {
-                if (roadVerts.size() + 6 > kMaxRoadVerts) return;
+            auto emitRoadQuad = [&](float x0, float y0, float x1, float y1, float hw, float z, D3DCOLOR col, size_t maxV) {
+                if (roadVerts.size() + 6 > maxV) return;
                 float dx = x1 - x0, dy = y1 - y0;
                 float len = std::sqrt(dx * dx + dy * dy);
                 if (len < 0.2f) return;
@@ -582,60 +757,116 @@ public:
             };
 
             for (const auto& r : roads) {
-                if (roadVerts.size() + 6 > kMaxRoadVerts) break;
+                if (roadVerts.size() + 6 > kMaxCurbVerts) break;
                 float mx = 0.5f * (r.x0 + r.x1) - focusX;
                 float my = 0.5f * (r.y0 + r.y1) - focusY;
                 if (mx * mx + my * my > rCull2) continue;
-                emitRoadQuad(r.x0, r.y0, r.x1, r.y1, r.halfW + 1.8f, 0.16f, r.kind == 2 ? curbHwy : curbSt);
+                emitRoadQuad(r.x0, r.y0, r.x1, r.y1, r.halfW + 1.8f, 0.16f, r.kind == 2 ? curbHwy : curbSt, kMaxCurbVerts);
             }
             for (const auto& r : roads) {
                 if (r.kind == 2 || roadVerts.size() + 6 > kMaxRoadVerts) continue;
                 float mx = 0.5f * (r.x0 + r.x1) - focusX;
                 float my = 0.5f * (r.y0 + r.y1) - focusY;
                 if (mx * mx + my * my > rCull2) continue;
-                emitRoadQuad(r.x0, r.y0, r.x1, r.y1, r.halfW, 0.24f, r.kind == 1 ? fillAve : fillSt);
+                emitRoadQuad(r.x0, r.y0, r.x1, r.y1, r.halfW, 0.24f, r.kind == 1 ? fillAve : fillSt, kMaxRoadVerts);
             }
             for (const auto& r : roads) {
                 if (r.kind != 2 || roadVerts.size() + 6 > kMaxRoadVerts) continue;
                 float mx = 0.5f * (r.x0 + r.x1) - focusX;
                 float my = 0.5f * (r.y0 + r.y1) - focusY;
                 if (mx * mx + my * my > rCull2) continue;
-                emitRoadQuad(r.x0, r.y0, r.x1, r.y1, r.halfW, 0.30f, fillHwy);
+                emitRoadQuad(r.x0, r.y0, r.x1, r.y1, r.halfW, 0.30f, fillHwy, kMaxRoadVerts);
             }
 
             if (!roadVerts.empty()) {
-                dev->SetTexture(0, nullptr);
-                dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-                dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
-                dev->SetFVF(kFvf3DColor);
-                DrawTrisChunked(dev, roadVerts);
-                dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
-                dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-                dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+                DrawTris3DAs2D(gfx, vp, vpX, vpY, vpW, vpH, roadVerts);
             }
         }
 
-        // 2) Live GPS Route Polyline on 3D Ground Plane (drawn under buildings if !drawGpsOnTop)
+        // 2) Live GPS Route Polyline on 3D Ground Plane (smoothly fades & clears behind car in 3D minimap!)
         auto drawGpsPolyline = [&](float alphaMul) {
             if (gpsRoute.size() < 2) return;
-            float prevSx = 0.0f, prevSy = 0.0f;
-            bool prevOk = ProjectWithMat(vp, gpsRoute[0].x, gpsRoute[0].y, 2.5f, vpX, vpY, vpW, vpH, prevSx, prevSy);
-            D3DCOLOR glowCol = isDark ? UI::RGBA(14, 16, 20, static_cast<uint8_t>(185 * alphaMul))
-                                      : UI::RGBA(24, 28, 34, static_cast<uint8_t>(175 * alphaMul));
-            D3DCOLOR coreCol = UI::WithAlpha(gpsCol, alphaMul);
-            for (size_t i = 1; i < gpsRoute.size(); ++i) {
-                float curSx = 0.0f, curSy = 0.0f;
-                bool curOk = ProjectWithMat(vp, gpsRoute[i].x, gpsRoute[i].y, 2.5f, vpX, vpY, vpW, vpH, curSx, curSy);
-                if (prevOk && curOk) {
-                    gfx.DrawLine(prevSx, prevSy, curSx, curSy, gpsWidthPx + 2.8f, glowCol);
-                    gfx.DrawLine(prevSx, prevSy, curSx, curSy, gpsWidthPx, coreCol);
+            const size_t n = gpsRoute.size();
+
+            auto drawSeg = [&](float ax, float ay, float bx, float by, float segFade) {
+                float aTot = alphaMul * segFade;
+                if (aTot <= 0.015f) return;
+                float s0x = 0.0f, s0y = 0.0f, s1x = 0.0f, s1y = 0.0f;
+                if (!ProjectWithMat(vp, ax, ay, 2.5f, vpX, vpY, vpW, vpH, s0x, s0y)) return;
+                if (!ProjectWithMat(vp, bx, by, 2.5f, vpX, vpY, vpW, vpH, s1x, s1y)) return;
+                D3DCOLOR glowCol = isDark ? UI::RGBA(14, 16, 20, static_cast<uint8_t>(185 * aTot))
+                                          : UI::RGBA(24, 28, 34, static_cast<uint8_t>(175 * aTot));
+                D3DCOLOR coreCol = UI::WithAlpha(gpsCol, aTot);
+                gfx.DrawLine(s0x, s0y, s1x, s1y, gpsWidthPx + 2.8f, glowCol);
+                gfx.DrawLine(s0x, s0y, s1x, s1y, gpsWidthPx, coreCol);
+            };
+
+            if (!fadeGpsBehindPlayer) {
+                for (size_t i = 1; i < n; ++i) {
+                    drawSeg(gpsRoute[i - 1].x, gpsRoute[i - 1].y, gpsRoute[i].x, gpsRoute[i].y, 1.0f);
                 }
-                prevSx = curSx; prevSy = curSy; prevOk = curOk;
+                return;
+            }
+
+            // Find closest point on polyline to the player's car
+            size_t bestSeg = 0;
+            float  bestT   = 0.0f;
+            float  bestD2  = 1e30f;
+            float  footX   = gpsRoute[0].x, footY = gpsRoute[0].y;
+            for (size_t i = 0; i + 1 < n; ++i) {
+                float ax = gpsRoute[i].x,     ay = gpsRoute[i].y;
+                float bx = gpsRoute[i + 1].x, by = gpsRoute[i + 1].y;
+                float vx = bx - ax, vy = by - ay;
+                float len2 = vx * vx + vy * vy;
+                float t = (len2 > 1e-4f) ? Clamp(((fadePlayerX - ax) * vx + (fadePlayerY - ay) * vy) / len2, 0.0f, 1.0f) : 0.0f;
+                float px = ax + vx * t, py = ay + vy * t;
+                float dx = fadePlayerX - px, dy = fadePlayerY - py;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < bestD2) {
+                    bestD2  = d2;
+                    bestSeg = i;
+                    bestT   = t;
+                    footX   = px;
+                    footY   = py;
+                }
+            }
+
+            // Cumulative arc-length along polyline
+            std::vector<float> cumLen(n, 0.0f);
+            for (size_t i = 1; i < n; ++i) {
+                float dx = gpsRoute[i].x - gpsRoute[i - 1].x;
+                float dy = gpsRoute[i].y - gpsRoute[i - 1].y;
+                cumLen[i] = cumLen[i - 1] + std::sqrt(dx * dx + dy * dy);
+            }
+            float segLenBest = cumLen[bestSeg + 1] - cumLen[bestSeg];
+            float footS = cumLen[bestSeg] + bestT * segLenBest;
+
+            // Determine which end is the destination (farthest from player)
+            float dFront2 = (gpsRoute[0].x - fadePlayerX) * (gpsRoute[0].x - fadePlayerX) +
+                            (gpsRoute[0].y - fadePlayerY) * (gpsRoute[0].y - fadePlayerY);
+            float dBack2  = (gpsRoute[n - 1].x - fadePlayerX) * (gpsRoute[n - 1].x - fadePlayerX) +
+                            (gpsRoute[n - 1].y - fadePlayerY) * (gpsRoute[n - 1].y - fadePlayerY);
+            bool destAtBack = (dBack2 >= dFront2);
+
+            const float kFadeDist = 18.0f; // smoothly fade out over 18m behind the car
+            auto fadeAtS = [&](float sPos) -> float {
+                float dBehind = destAtBack ? (footS - sPos) : (sPos - footS);
+                if (dBehind <= 0.0f) return 1.0f;
+                if (dBehind >= kFadeDist) return 0.0f;
+                return 1.0f - (dBehind / kFadeDist);
+            };
+
+            for (size_t i = 0; i + 1 < n; ++i) {
+                if (i == bestSeg) {
+                    // Split the segment right under the car for seamless fading with zero vertex popping!
+                    float f0 = fadeAtS((cumLen[i] + footS) * 0.5f);
+                    float f1 = fadeAtS((footS + cumLen[i + 1]) * 0.5f);
+                    drawSeg(gpsRoute[i].x, gpsRoute[i].y, footX, footY, f0);
+                    drawSeg(footX, footY, gpsRoute[i + 1].x, gpsRoute[i + 1].y, f1);
+                } else {
+                    float midS = (cumLen[i] + cumLen[i + 1]) * 0.5f;
+                    drawSeg(gpsRoute[i].x, gpsRoute[i].y, gpsRoute[i + 1].x, gpsRoute[i + 1].y, fadeAtS(midS));
+                }
             }
         };
         drawGpsPolyline(1.0f);
@@ -794,25 +1025,7 @@ public:
             }
 
             if (!bldVerts.empty()) {
-                dev->SetTexture(0, nullptr);
-                dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-                dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
-                dev->SetFVF(kFvf3DColor);
-                DrawTrisChunked(dev, bldVerts);
-
-                if (!edgeVerts.empty()) {
-                    DrawLinesChunked(dev, edgeVerts);
-                }
-
-                // CRITICAL FIX: Restore D3DTSS_ALPHAOP & COLOROP back to MODULATE so 2D text & PNGs NEVER turn into blobs!
-                dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
-                dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-                dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
-                dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+                DrawTris3DAs2D(gfx, vp, vpX, vpY, vpW, vpH, bldVerts);
             }
         }
 
@@ -1087,9 +1300,9 @@ public:
             gfx.DrawText("LIBERTY CITY", centerX - 154.0f * s, 16.0f * s, UI::FontStyle::BebasCaps, 25.0f * s, kGta4Muted, UI::Align::Right, false);
 
             // Clickable MAP Tab
-            gfx.DrawText(is2DView ? "2D MAP" : "3D MAP", mapTabCx, 13.0f * s, UI::FontStyle::BebasCaps, 30.0f * s,
+            gfx.DrawText("MAP", mapTabCx, 13.0f * s, UI::FontStyle::BebasCaps, 30.0f * s,
                          onSettings ? kGta4Muted : kGta4Gold, UI::Align::Center, false);
-            if (!onSettings) gfx.DrawRect(mapTabCx - 42.0f * s, barH - 3.0f * s, 84.0f * s, 3.0f * s, kGta4Gold);
+            if (!onSettings) gfx.DrawRect(mapTabCx - 30.0f * s, barH - 3.0f * s, 60.0f * s, 3.0f * s, kGta4Gold);
 
             // Clickable SETTINGS Tab
             gfx.DrawText("SETTINGS", setTabCx, 13.0f * s, UI::FontStyle::BebasCaps, 30.0f * s,
@@ -1103,7 +1316,7 @@ public:
 
             // Right edge hint
             if (onSettings) {
-                gfx.DrawText("TAB  ->  3D MAP", sw - 24.0f * s, 20.0f * s,
+                gfx.DrawText("TAB  ->  MAP", sw - 24.0f * s, 20.0f * s,
                              UI::FontStyle::CoolveticaBold, 14.5f * s, kGta4Gold, UI::Align::Right, false);
             } else {
                 static const char* kCatNames[6] = { "ALL MARKERS", "MISSIONS", "GAS STATIONS", "VEHICLES & REPAIR", "GUN SHOPS", "SAFEHOUSES & SHOPS" };
@@ -1149,11 +1362,12 @@ public:
         vpMat   = MatMul(viewMat, projMat);
 
         float gpsW = Clamp(850.0f / std::max(camDist, 180.0f) * 3.8f * s, 2.5f * s, 8.0f * s);
+        // Solid opaque borderless GTA 6 / Apple Maps 3D buildings (drawEdges=false, bldAlpha=255!)
         Render3DTerrainAndBuildings(gfx, true, 0.0f, 0.0f, sw, sh,
                                     viewMat, projMat, vpMat,
                                     eyeX, eyeY, eyeZ,
                                     camX, camY, camDist, camPitch,
-                                    2200, true, 1.0f, 248, true, gpsRoute, gpsW, kGta4Gold, &th);
+                                    2200, false, 1.0f, 255, true, gpsRoute, gpsW, kGta4Gold, &th);
 
         // 2b) Flashing LCPD Wanted Search Radius & Live Police Units on 3D World Map!
         if (wantedLevel > 0 && wantedRadius > 10.0f) {
@@ -1218,6 +1432,41 @@ public:
             }
         }
 
+        // Helper: GTA 6 style solid uniquely-colored marker badges with crisp BLACK icons (consistent across ALL themes!)
+        auto getMarkerStyle = [&](MarkerKind kind, char letter, bool isHov, D3DCOLOR& bgCol, D3DCOLOR& iconCol, D3DCOLOR& rimCol) {
+            iconCol = UI::RGBA(14, 16, 20, 255); // Always crisp black glyph on solid colored badge!
+            rimCol  = isHov ? kGta4White : UI::RGBA(12, 16, 22, 230);
+            switch (kind) {
+                case MarkerKind::Mission:
+                    bgCol = (letter == '!') ? UI::RGBA(252, 206, 44, 255) : UI::RGBA(244, 246, 250, 255);
+                    break;
+                case MarkerKind::GunShop:
+                    bgCol = UI::RGBA(246, 122, 178, 255); // GTA 6 Coral-Pink Gun Shop badge
+                    break;
+                case MarkerKind::GasStation:
+                    bgCol = UI::RGBA(248, 188, 56, 255);  // Warm Amber-Gold Fuel badge
+                    break;
+                case MarkerKind::Safehouse:
+                    bgCol = UI::RGBA(118, 224, 152, 255); // Fresh Mint-Green Safehouse badge
+                    break;
+                case MarkerKind::PayNSpray:
+                    bgCol = UI::RGBA(110, 188, 252, 255); // Bright Sky-Blue Pay 'n' Spray badge
+                    break;
+                case MarkerKind::PersonalCar:
+                    bgCol = UI::RGBA(92, 228, 246, 255);  // Electric Cyan Personal Car badge
+                    break;
+                case MarkerKind::Clothing:
+                    bgCol = UI::RGBA(212, 204, 252, 255); // Soft Lavender Clothing badge
+                    break;
+                case MarkerKind::Race:
+                    bgCol = UI::RGBA(252, 152, 76, 255);  // Vivid Tangerine Street Race badge
+                    break;
+                default:
+                    bgCol = UI::RGBA(226, 232, 240, 255);
+                    break;
+            }
+        };
+
         for (size_t i = 0; i < markers.size(); ++i) {
             const auto& m = markers[i];
             if (!MatchesFilter(m.kind, activeCategory)) continue;
@@ -1231,43 +1480,8 @@ public:
             // Ground shadow
             gfx.DrawCircle(sx, sy2 + pinR * 0.92f, pinR * 0.55f, UI::RGBA(0, 0, 0, 120), 14);
 
-            // Classic GTA IV Matte Charcoal + Crisp Icon / Accent Badge
-            D3DCOLOR bgCol = UI::RGBA(24, 28, 34, 242);
-            D3DCOLOR iconCol = kGta4White;
-            D3DCOLOR rimCol  = isHov ? kGta4Gold : UI::RGBA(255, 255, 255, 90);
-
-            if (m.kind == MarkerKind::Mission) {
-                bgCol   = UI::RGBA(236, 238, 242, 250);
-                iconCol = UI::RGBA(14, 16, 20, 255);
-                if (m.letter == '!') { bgCol = kGta4Gold; iconCol = UI::RGBA(14, 16, 20, 255); }
-            } else if (m.kind == MarkerKind::GasStation) {
-                bgCol   = UI::RGBA(26, 24, 18, 245);
-                iconCol = kGta4Gold;
-                rimCol  = isHov ? kGta4White : UI::RGBA(228, 178, 66, 170);
-            } else if (m.kind == MarkerKind::PersonalCar) {
-                bgCol   = UI::RGBA(18, 30, 38, 248);
-                iconCol = UI::RGBA(98, 212, 245, 255);
-                rimCol  = isHov ? kGta4White : UI::RGBA(98, 212, 245, 190);
-            } else if (m.kind == MarkerKind::GunShop) {
-                bgCol   = UI::RGBA(26, 28, 32, 245);
-                iconCol = UI::RGBA(232, 235, 240, 255);
-                rimCol  = isHov ? kGta4Gold : UI::RGBA(190, 196, 204, 140);
-            } else if (m.kind == MarkerKind::Safehouse) {
-                bgCol   = UI::RGBA(20, 32, 24, 245);
-                iconCol = UI::RGBA(118, 208, 138, 255);
-                rimCol  = isHov ? kGta4White : UI::RGBA(118, 208, 138, 165);
-            } else if (m.kind == MarkerKind::PayNSpray) {
-                bgCol   = UI::RGBA(22, 28, 38, 245);
-                iconCol = UI::RGBA(136, 184, 238, 255);
-                rimCol  = isHov ? kGta4White : UI::RGBA(136, 184, 238, 155);
-            } else if (m.kind == MarkerKind::Clothing) {
-                bgCol   = UI::RGBA(26, 28, 32, 242);
-                iconCol = UI::RGBA(218, 222, 228, 255);
-            } else if (m.kind == MarkerKind::Race) {
-                bgCol   = UI::RGBA(32, 24, 18, 245);
-                iconCol = UI::RGBA(238, 156, 76, 255);
-                rimCol  = isHov ? kGta4White : UI::RGBA(238, 156, 76, 165);
-            }
+            D3DCOLOR bgCol, iconCol, rimCol;
+            getMarkerStyle(m.kind, m.letter, isHov, bgCol, iconCol, rimCol);
 
             gfx.DrawTriangle(sx - pinR * 0.45f, sy2 + pinR * 0.45f,
                              sx + pinR * 0.45f, sy2 + pinR * 0.45f,
@@ -1322,7 +1536,7 @@ public:
             }
         }
 
-        // 6) Hovered Marker Tooltip Card (GTA IV Matte Charcoal + Gold Accent)
+        // 6) GTA 6 Style Hovered Marker Info Card (Icon + Title + Subtitle + Description + Payout/Detail + Distance!)
         if (hoveredIdx >= 0) {
             const auto& m = markers[hoveredIdx];
             float distM = std::hypot(m.x - playerX, m.y - playerY);
@@ -1335,19 +1549,116 @@ public:
                 if (distM < 1000.0f) std::snprintf(distBuf, sizeof(distBuf), "%d M", static_cast<int>(distM));
                 else std::snprintf(distBuf, sizeof(distBuf), "%.2f KM", distM / 1000.0f);
             }
-            std::string sub = std::string(distBuf) + "  •  DBL-CLICK TO SET GPS";
-            float w1 = gfx.MeasureTextWidth(m.label, UI::FontStyle::BebasCaps, 22.0f * s);
-            float w2 = gfx.MeasureTextWidth(sub, UI::FontStyle::Coolvetica, 13.0f * s);
-            float cardW = std::max(w1, w2) + 28.0f * s;
-            float cardH = 52.0f * s;
-            float cx = Clamp(hoveredSx + 22.0f * s, 90.0f * s, sw - cardW - 18.0f * s);
-            float cy = Clamp(hoveredSy - cardH * 0.5f, 76.0f * s, sh - cardH - 80.0f * s);
 
-            gfx.DrawRoundedRect(cx, cy, cardW, cardH, 6.0f * s, kGta4Panel, 10);
-            gfx.DrawRoundedRectOutline(cx, cy, cardW, cardH, 6.0f * s, kGta4Border, 1.2f * s, 10);
-            gfx.DrawRect(cx, cy + 8.0f * s, 3.0f * s, cardH - 16.0f * s, kGta4Gold);
-            gfx.DrawText(m.label, cx + 14.0f * s, cy + 7.0f * s, UI::FontStyle::BebasCaps, 21.0f * s, kGta4White, UI::Align::Left, false);
-            gfx.DrawText(sub, cx + 14.0f * s, cy + 31.0f * s, UI::FontStyle::Coolvetica, 12.5f * s, kGta4Muted, UI::Align::Left, false);
+            const float cardW = 316.0f * s;
+            const float padX  = 16.0f * s;
+            const float innerW = cardW - padX * 2.0f;
+
+            // Word-wrap the one-sentence description into clean lines
+            std::vector<std::string> descLines;
+            if (!m.description.empty()) {
+                std::string word, curLine;
+                for (size_t idx = 0; idx <= m.description.size(); ++idx) {
+                    char ch = (idx < m.description.size()) ? m.description[idx] : ' ';
+                    if (ch == ' ') {
+                        if (!word.empty()) {
+                            std::string test = curLine.empty() ? word : (curLine + " " + word);
+                            if (!curLine.empty() && gfx.MeasureTextWidth(test, UI::FontStyle::Coolvetica, 13.5f * s) > innerW) {
+                                descLines.push_back(curLine);
+                                curLine = word;
+                            } else {
+                                curLine = test;
+                            }
+                            word.clear();
+                        }
+                    } else {
+                        word.push_back(ch);
+                    }
+                }
+                if (!curLine.empty()) descLines.push_back(curLine);
+            }
+
+            const float headerH = 44.0f * s;
+            const float subH    = m.subtitle.empty() ? 0.0f : (24.0f * s);
+            const float descH   = descLines.empty() ? 0.0f : (static_cast<float>(descLines.size()) * 18.5f * s + 10.0f * s);
+            const float detH    = m.detailLabel.empty() ? 0.0f : (30.0f * s);
+            const float footH   = 30.0f * s;
+            const float cardH   = 12.0f * s + headerH + subH + descH + detH + footH + 8.0f * s;
+
+            float cx = Clamp(hoveredSx + 24.0f * s, 86.0f * s, sw - cardW - 18.0f * s);
+            float cy = Clamp(hoveredSy - cardH * 0.42f, 76.0f * s, sh - cardH - 76.0f * s);
+
+            // Sleek dark slate-glass card body + top accent hairline (matches GTA 6 hover card!)
+            gfx.DrawRoundedRect(cx, cy, cardW, cardH, 6.0f * s, UI::RGBA(18, 25, 34, 240), 10);
+            gfx.DrawRoundedRectOutline(cx, cy, cardW, cardH, 6.0f * s, UI::RGBA(255, 255, 255, 34), 1.0f * s, 10);
+            gfx.DrawRect(cx + 2.0f * s, cy, cardW - 4.0f * s, 2.4f * s, UI::RGBA(218, 232, 244, 235));
+
+            // 1) Header: square icon badge (matching GTA 6 solid color + black icon!) + Bayon title
+            float curY = cy + 12.0f * s;
+            float badgeSz = 32.0f * s;
+            D3DCOLOR badgeBg, badgeFg, badgeRim;
+            getMarkerStyle(m.kind, m.letter, false, badgeBg, badgeFg, badgeRim);
+
+            gfx.DrawRoundedRect(cx + padX, curY, badgeSz, badgeSz, 4.0f * s, badgeBg, 6);
+            float icx = cx + padX + badgeSz * 0.5f;
+            float icy = curY + badgeSz * 0.5f;
+            float isz = badgeSz * 0.64f;
+            if (m.kind == MarkerKind::GasStation)       gfx.DrawFuelPumpIcon(icx, icy, isz, badgeFg);
+            else if (m.kind == MarkerKind::PersonalCar) gfx.DrawCarBodyIcon(icx, icy, isz, badgeFg);
+            else if (m.kind == MarkerKind::GunShop)     gfx.DrawPistolIcon(icx, icy, isz, badgeFg);
+            else if (m.kind == MarkerKind::Safehouse)   gfx.DrawHomeIcon(icx, icy, isz, badgeFg);
+            else if (m.kind == MarkerKind::PayNSpray)   gfx.DrawSprayWrenchIcon(icx, icy, isz, badgeFg);
+            else if (m.kind == MarkerKind::Clothing)    gfx.DrawShirtIcon(icx, icy, isz, badgeFg);
+            else if (m.kind == MarkerKind::Race)        gfx.DrawFlagIcon(icx, icy, isz, badgeFg);
+            else if (m.letter != 0) {
+                char txt[2] = { m.letter, 0 };
+                gfx.DrawText(txt, icx, icy - 9.0f * s, UI::FontStyle::CoolveticaBold, 17.5f * s, badgeFg, UI::Align::Center, false);
+            }
+
+            gfx.DrawText(m.label, cx + padX + badgeSz + 11.0f * s, curY + 3.0f * s, UI::FontStyle::BebasCaps, 24.0f * s,
+                         kGta4White, UI::Align::Left, false);
+            curY += headerH;
+
+            // 2) Subtitle row (with crisp cash-green $ icon when payout applies!)
+            if (!m.subtitle.empty()) {
+                float subX = cx + padX;
+                if (m.detailIsCash) {
+                    gfx.DrawText("$", subX + 2.0f * s, curY - 1.0f * s, UI::FontStyle::CoolveticaBold, 15.0f * s,
+                                 UI::RGBA(110, 224, 146, 255), UI::Align::Left, false);
+                    subX += 16.0f * s;
+                }
+                gfx.DrawText(m.subtitle, subX, curY, UI::FontStyle::CoolveticaBold, 13.5f * s,
+                             UI::RGBA(218, 228, 240, 240), UI::Align::Left, false);
+                curY += subH;
+            }
+
+            // 3) One-sentence wrapped description
+            if (!descLines.empty()) {
+                for (const auto& ln : descLines) {
+                    gfx.DrawText(ln, cx + padX, curY, UI::FontStyle::Coolvetica, 13.5f * s,
+                                 UI::RGBA(200, 212, 226, 232), UI::Align::Left, false);
+                    curY += 18.5f * s;
+                }
+                curY += 10.0f * s;
+            }
+
+            // 4) Hairline-separated Payout / Service Detail row
+            if (!m.detailLabel.empty()) {
+                gfx.DrawRect(cx + padX, curY, innerW, 1.0f, UI::RGBA(255, 255, 255, 36));
+                D3DCOLOR valCol = m.detailIsCash ? UI::RGBA(110, 228, 148, 255) : UI::RGBA(232, 238, 246, 240);
+                gfx.DrawText(m.detailLabel, cx + padX, curY + 7.5f * s, UI::FontStyle::BebasCaps, 16.5f * s,
+                             UI::RGBA(210, 220, 232, 235), UI::Align::Left, false);
+                gfx.DrawText(m.detailValue, cx + cardW - padX, curY + 7.5f * s, UI::FontStyle::BebasCaps, 16.5f * s,
+                             valCol, UI::Align::Right, false);
+                curY += detH;
+            }
+
+            // 5) Footer row: Distance on left + Track hint on right
+            gfx.DrawRect(cx + padX, curY, innerW, 1.0f, UI::RGBA(255, 255, 255, 36));
+            gfx.DrawText(distBuf, cx + padX, curY + 7.5f * s, UI::FontStyle::BebasCaps, 16.5f * s,
+                         kGta4White, UI::Align::Left, false);
+            gfx.DrawText("DBL-CLICK TO TRACK", cx + cardW - padX, curY + 9.0f * s, UI::FontStyle::CoolveticaBold, 11.5f * s,
+                         kGta4Gold, UI::Align::Right, false);
         }
 
         // 7) Left Category Filter Sidebar (Themed!)
@@ -1494,12 +1805,13 @@ public:
             Mat4 mProj = MatPerspectiveFovLH(44.0f * (UI::kPi / 180.0f), radW / std::max(1.0f, radH), 8.0f, 6000.0f);
             Mat4 mVp   = MatMul(mView, mProj);
 
-            // SOLID opaque architectural 3D buildings (road-cleared!) + crisp X-Ray GPS Route ON TOP!
-            D3DCOLOR gpsCol = isDark ? UI::RGBA(244, 192, 68, 255) : UI::RGBA(232, 148, 20, 255);
+            // SOLID opaque borderless 3D buildings (drawEdges=false, bldAlpha=255!) + crisp X-Ray GPS Route ON TOP!
+            D3DCOLOR gpsCol = isDark ? UI::RGBA(252, 206, 44, 255) : UI::RGBA(238, 164, 18, 255);
             Render3DTerrainAndBuildings(gfx, isDark, 0.0f, 0.0f, rwF, rhF,
                                         mView, mProj, mVp,
                                         eX, eY, eZ, tgtX, tgtY, dist, pitchDeg,
-                                        340, true, 0.54f, 250, true, gpsRoute, isExpanded ? 7.0f : 6.4f, gpsCol);
+                                        340, false, 0.54f, 255, true, gpsRoute, isExpanded ? 7.0f : 6.4f, gpsCol,
+                                        nullptr, true, playerX, playerY);
 
             // 2b) Flashing LCPD Wanted Search Radius & Live Police Cars / Helicopters on 3D Minimap!
             const float rtScale = rwF / std::max(120.0f, radW);
@@ -1551,25 +1863,68 @@ public:
                 }
             }
 
-            // 3) Nearby 3D-projected markers inside miniRT (larger, bold, easy to read at a glance!)
+            // Helper: project a world target into miniRT, or clamp cleanly to minimap perimeter if off-screen!
+            auto projectOrClampEdge = [&](float wx, float wy, float wz, float& outX, float& outY, bool& outClamped) {
+                const float pad = 16.0f * rtScale;
+                float sx = 0.0f, sy2 = 0.0f;
+                bool ok = ProjectWithMat(mVp, wx, wy, wz, 0.0f, 0.0f, rwF, rhF, sx, sy2);
+                if (ok && sx >= pad && sx <= rwF - pad && sy2 >= pad && sy2 <= rhF - pad) {
+                    outX = sx; outY = sy2; outClamped = false;
+                    return;
+                }
+                float dx = wx - playerX;
+                float dy = wy - playerY;
+                float worldBear = std::atan2(dx, dy);
+                float relRad = worldBear - yawRad;
+                float dirX =  std::sin(relRad);
+                float dirY = -std::cos(relRad);
+                float cxM = rwF * 0.5f, cyM = rhF * 0.5f;
+                float halfW = rwF * 0.5f - pad, halfH = rhF * 0.5f - pad;
+                float tx = (std::fabs(dirX) > 1e-4f) ? (halfW / std::fabs(dirX)) : 1e9f;
+                float ty = (std::fabs(dirY) > 1e-4f) ? (halfH / std::fabs(dirY)) : 1e9f;
+                float tE = std::min(tx, ty);
+                outX = Clamp(cxM + dirX * tE, pad, rwF - pad);
+                outY = Clamp(cyM + dirY * tE, pad, rhF - pad);
+                outClamped = true;
+            };
+
+            // 3) Nearby 3D-projected markers inside miniRT (active mission objectives NEVER cull & clamp to edge!)
             const float miniR = (isExpanded ? 10.8f : 9.8f) * rtScale;
             const float cullR = (isExpanded || zoomOutEase > 0.2f) ? 720.0f : 480.0f;
             for (const auto& m : markers) {
+                bool isActiveObj = (m.kind == MarkerKind::Mission && m.letter == '!');
+                float sx = 0.0f, sy2 = 0.0f;
+                bool clamped = false;
+                if (isActiveObj) {
+                    projectOrClampEdge(m.x, m.y, m.z + 8.0f, sx, sy2, clamped);
+                    // Classic GTA IV bright yellow pulsing mission objective blip!
+                    float pulse = 0.5f + 0.5f * std::sin(animSec * 5.0f);
+                    float objR = (clamped ? 7.8f : 8.6f) * rtScale;
+                    D3DCOLOR gtaYellow = UI::RGBA(252, 206, 44, 255);
+                    gfx.DrawCircle(sx, sy2, objR + (3.5f + 2.5f * pulse) * rtScale, UI::WithAlpha(gtaYellow, 0.32f + 0.18f * pulse), 18);
+                    gfx.DrawCircle(sx, sy2, objR + 2.2f * rtScale, UI::RGBA(10, 12, 16, 240), 18);
+                    gfx.DrawCircle(sx, sy2, objR, gtaYellow, 18);
+                    continue;
+                }
+
                 float dx = m.x - playerX;
                 float dy = m.y - playerY;
                 if (dx * dx + dy * dy > cullR * cullR) continue;
 
-                float sx, sy2;
                 if (!ProjectWithMat(mVp, m.x, m.y, m.z + 10.0f, 0.0f, 0.0f, rwF, rhF, sx, sy2)) continue;
                 if (sx < -28.0f || sx > rwF + 28.0f || sy2 < -28.0f || sy2 > rhF + 28.0f) continue;
 
-                D3DCOLOR bg = UI::RGBA(20, 24, 30, 245);
-                D3DCOLOR fg = UI::RGBA(240, 244, 248, 255);
-                if (m.kind == MarkerKind::Mission)          { bg = (m.letter == '!') ? UI::RGBA(228, 178, 66, 252) : UI::RGBA(240, 242, 246, 250); fg = UI::RGBA(14, 16, 20, 255); }
-                else if (m.kind == MarkerKind::GasStation)  { bg = UI::RGBA(26, 24, 18, 248); fg = UI::RGBA(232, 182, 66, 255); }
-                else if (m.kind == MarkerKind::PersonalCar) { bg = UI::RGBA(16, 30, 38, 248); fg = UI::RGBA(96, 212, 245, 255); }
-                else if (m.kind == MarkerKind::Safehouse)   { bg = UI::RGBA(20, 32, 24, 248); fg = UI::RGBA(118, 208, 138, 255); }
-                else if (m.kind == MarkerKind::PayNSpray)   { bg = UI::RGBA(22, 28, 38, 248); fg = UI::RGBA(136, 184, 238, 255); }
+                // GTA 6 style solid colored badges with crisp BLACK icons on 3D minimap!
+                D3DCOLOR bg = UI::RGBA(226, 232, 240, 255);
+                D3DCOLOR fg = UI::RGBA(14, 16, 20, 255);
+                if (m.kind == MarkerKind::Mission)          bg = UI::RGBA(244, 246, 250, 255);
+                else if (m.kind == MarkerKind::GunShop)     bg = UI::RGBA(246, 122, 178, 255);
+                else if (m.kind == MarkerKind::GasStation)  bg = UI::RGBA(248, 188, 56, 255);
+                else if (m.kind == MarkerKind::PersonalCar) bg = UI::RGBA(92, 228, 246, 255);
+                else if (m.kind == MarkerKind::Safehouse)   bg = UI::RGBA(118, 224, 152, 255);
+                else if (m.kind == MarkerKind::PayNSpray)   bg = UI::RGBA(110, 188, 252, 255);
+                else if (m.kind == MarkerKind::Clothing)    bg = UI::RGBA(212, 204, 252, 255);
+                else if (m.kind == MarkerKind::Race)        bg = UI::RGBA(252, 152, 76, 255);
 
                 gfx.DrawCircle(sx, sy2, miniR + 2.0f, UI::RGBA(0, 0, 0, 210), 16);
                 gfx.DrawCircle(sx, sy2, miniR, bg, 16);
@@ -1587,11 +1942,22 @@ public:
                 }
             }
 
-            // 4) Active Waypoint Pin
+            // 4) Active Waypoint (bright yellow blip + pin, clamps to minimap edge when far!)
             if (hasWaypoint) {
-                float wx, wy;
-                if (ProjectWithMat(mVp, wpX, wpY, 8.0f, 0.0f, 0.0f, rwF, rhF, wx, wy)) {
-                    gfx.DrawPinIcon(wx, wy - 5.0f * rtScale, 22.0f * rtScale, UI::RGBA(228, 178, 66, 255));
+                float wx = 0.0f, wy = 0.0f;
+                bool wpClamped = false;
+                projectOrClampEdge(wpX, wpY, 8.0f, wx, wy, wpClamped);
+                D3DCOLOR wpYellow = UI::RGBA(252, 206, 44, 255);
+                if (wpClamped) {
+                    float wr = 7.4f * rtScale;
+                    gfx.DrawCircle(wx, wy, wr + 2.2f * rtScale, UI::RGBA(10, 12, 16, 240), 16);
+                    gfx.DrawCircle(wx, wy, wr, wpYellow, 16);
+                    gfx.DrawCircle(wx, wy, wr * 0.36f, UI::RGBA(14, 16, 20, 240), 12);
+                } else {
+                    gfx.DrawCircle(wx, wy, 10.5f * rtScale, UI::WithAlpha(wpYellow, 0.35f), 16);
+                    gfx.DrawCircle(wx, wy, 6.2f * rtScale, UI::RGBA(10, 12, 16, 235), 16);
+                    gfx.DrawCircle(wx, wy, 4.4f * rtScale, wpYellow, 16);
+                    gfx.DrawPinIcon(wx, wy - 8.5f * rtScale, 21.0f * rtScale, wpYellow);
                 }
             }
 

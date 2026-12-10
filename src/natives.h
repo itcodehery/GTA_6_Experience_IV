@@ -623,6 +623,75 @@ struct NativeTable {
         }
     }
 
+    // Fast pool check: returns true if (wx, wy) is within maxDist of ANY police vehicle or cop ped!
+    // Used to prevent police radar blips (sprite 0) from ever being mistaken for yellow mission objectives!
+    bool IsNearAnyPoliceEntitySEH(float wx, float wy, float maxDist,
+                                  const uint32_t* groundHashes, int numGround,
+                                  const uint32_t* airHashes, int numAir,
+                                  const uint32_t* copPedHashes, int numCopPedHashes) const {
+        const float maxD2 = maxDist * maxDist;
+        __try {
+            if (ppVehPool && pModelInfoPtrs) {
+                const uint8_t* pool = reinterpret_cast<const uint8_t*>(*ppVehPool);
+                if (pool) {
+                    const uint8_t* objects  = *reinterpret_cast<const uint8_t* const*>(pool + 0x00);
+                    const uint8_t* flags    = *reinterpret_cast<const uint8_t* const*>(pool + 0x04);
+                    int32_t        maxCount = *reinterpret_cast<const int32_t*>(pool + 0x08);
+                    int32_t        elemSize = *reinterpret_cast<const int32_t*>(pool + 0x0C);
+                    if (objects && flags && maxCount > 0 && maxCount <= 512 && elemSize >= 0x100 && elemSize <= 0x4000) {
+                        for (int32_t i = 0; i < maxCount; ++i) {
+                            if (flags[i] & 0x80) continue;
+                            const uint8_t* veh = objects + static_cast<size_t>(i) * static_cast<size_t>(elemSize);
+                            int16_t modelIdx = *reinterpret_cast<const int16_t*>(veh + 0x2E);
+                            if (modelIdx < 0 || modelIdx >= 31000) continue;
+                            const uint8_t* mi = reinterpret_cast<const uint8_t*>(pModelInfoPtrs[modelIdx]);
+                            if (!mi) continue;
+                            uint32_t hash = *reinterpret_cast<const uint32_t*>(mi + 0x3C);
+                            bool isCopVeh = false;
+                            for (int k = 0; k < numGround; ++k) if (hash == groundHashes[k]) { isCopVeh = true; break; }
+                            if (!isCopVeh) {
+                                for (int k = 0; k < numAir; ++k) if (hash == airHashes[k]) { isCopVeh = true; break; }
+                            }
+                            if (!isCopVeh) continue;
+                            const float* mat = *reinterpret_cast<const float* const*>(veh + 0x20);
+                            if (!mat) continue;
+                            float dx = mat[12] - wx, dy = mat[13] - wy;
+                            if (dx * dx + dy * dy <= maxD2) return true;
+                        }
+                    }
+                }
+            }
+            if (ppPedPool && pModelInfoPtrs && copPedHashes && numCopPedHashes > 0) {
+                const uint8_t* pool = reinterpret_cast<const uint8_t*>(*ppPedPool);
+                if (pool) {
+                    const uint8_t* objects  = *reinterpret_cast<const uint8_t* const*>(pool + 0x00);
+                    const uint8_t* flags    = *reinterpret_cast<const uint8_t* const*>(pool + 0x04);
+                    int32_t        maxCount = *reinterpret_cast<const int32_t*>(pool + 0x08);
+                    int32_t        elemSize = *reinterpret_cast<const int32_t*>(pool + 0x0C);
+                    if (objects && flags && maxCount > 0 && maxCount <= 512 && elemSize >= 0x100 && elemSize <= 0x4000) {
+                        for (int32_t i = 0; i < maxCount; ++i) {
+                            if (flags[i] & 0x80) continue;
+                            const uint8_t* ped = objects + static_cast<size_t>(i) * static_cast<size_t>(elemSize);
+                            int16_t modelIdx = *reinterpret_cast<const int16_t*>(ped + 0x2E);
+                            if (modelIdx < 0 || modelIdx >= 31000) continue;
+                            const uint8_t* mi = reinterpret_cast<const uint8_t*>(pModelInfoPtrs[modelIdx]);
+                            if (!mi) continue;
+                            uint32_t hash = *reinterpret_cast<const uint32_t*>(mi + 0x3C);
+                            bool isCopPed = false;
+                            for (int k = 0; k < numCopPedHashes; ++k) if (hash == copPedHashes[k]) { isCopPed = true; break; }
+                            if (!isCopPed) continue;
+                            const float* mat = *reinterpret_cast<const float* const*>(ped + 0x20);
+                            if (!mat) continue;
+                            float dx = mat[12] - wx, dy = mat[13] - wy;
+                            if (dx * dx + dy * dy <= maxD2) return true;
+                        }
+                    }
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return false;
+    }
+
     // Safe live scan of CPedPool for Kill Confirmation (m_pLastDamageEntity == player) & Focus Scanner peds!
     void ScanPedPoolSEH(uint32_t playerPedHandle, const Vec3& playerPos,
                         bool checkKills, bool collectScanner,

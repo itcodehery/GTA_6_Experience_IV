@@ -46,11 +46,14 @@ struct RadarPixelRect {
 struct CompassBlip {
     float       bearingDeg = 0.0f;
     float       dist       = 0.0f;
+    float       worldX     = 0.0f;
+    float       worldY     = 0.0f;
     int         sprite     = 0;
     const char* tag        = "";
     D3DCOLOR    bgCol      = 0;
     D3DCOLOR    fgCol      = 0;
     bool        isMission  = false;
+    bool        isTracked  = false;
 };
 
 struct WheelSlotWeapon {
@@ -556,6 +559,7 @@ public:
     uint32_t                         mapScriptTicks   = 0;
     std::vector<WorldMap::MapMarker> renderMapMarkers;
     std::vector<WorldMap::GpsPoint2D> renderMapGps;
+    std::vector<CompassBlip>         worldMapCompassBlips;
     bool                             renderMapHasWp   = false;
     float                            renderMapWpX     = 0.0f;
     float                            renderMapWpY     = 0.0f;
@@ -590,7 +594,14 @@ public:
         renderMapHasWp   = worldMapHasWp;
         renderMapWpX     = worldMapWpX;
         renderMapWpY     = worldMapWpY;
+        state.compassBlips = worldMapCompassBlips;
         mapDataLock.clear(std::memory_order_release);
+        for (auto& cb : state.compassBlips) {
+            float dx = cb.worldX - state.pos.x;
+            float dy = cb.worldY - state.pos.y;
+            cb.bearingDeg = NormalizeDeg(std::atan2(dx, dy) * (180.0f / UI::kPi));
+            cb.dist       = std::sqrt(dx * dx + dy * dy);
+        }
     }
     int32_t                          customMapWpBlip  = 0;
     float                            customMapWpX     = 0.0f;
@@ -661,7 +672,8 @@ public:
         }
         const uint32_t wid = state.weaponId;
         const bool isMelee = IsMeleeWeapon(wid) || wid == 0;
-        const bool isSniperScoped = (wid == 16 || wid == 17) && (state.camFovDeg > 5.0f && state.camFovDeg < 34.0f);
+        const bool isShotgun = (wid == 10 || wid == 11 || wid == 22 || wid == 23 || wid == 28);
+        const bool isSniperScoped = (wid == 16 || wid == 17 || wid == 32) && (state.camFovDeg > 5.0f && state.camFovDeg < 34.0f);
 
         bool rmbAim = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
         bool lmbFire = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -669,13 +681,13 @@ public:
         // Detect fired shot via clip decrement (exact per-bullet recoil impulse!)
         if (wid == reticlePrevWep && state.ammoClip < reticlePrevClip && !isMelee) {
             float kick = 5.5f;
-            if (wid == 9)                  kick = 9.5f;  // Deagle
-            else if (wid == 10 || wid == 11) kick = 13.0f; // Shotguns
-            else if (wid == 12 || wid == 13) kick = 4.2f;  // SMGs
-            else if (wid == 14 || wid == 15) kick = 6.2f;  // AK/M4
-            else if (wid == 16 || wid == 17) kick = 11.0f; // Snipers
-            reticleBloom = std::min(24.0f, reticleBloom + kick);
-            reticleFireHold = 0.45f;
+            if (wid == 9 || wid == 27)       kick = 9.5f;  // Deagle / .44
+            else if (isShotgun)              kick = 18.0f; // GTA 6 Shotgun brackets expand wide on blast!
+            else if (wid == 12 || wid == 13 || wid == 29 || wid == 30) kick = 4.2f;  // SMGs
+            else if (wid == 14 || wid == 15 || wid == 31) kick = 6.2f;  // AK/M4/MG
+            else if (wid == 16 || wid == 17 || wid == 32) kick = 11.0f; // Snipers
+            reticleBloom = std::min(isShotgun ? 28.0f : 24.0f, reticleBloom + kick);
+            reticleFireHold = isShotgun ? 2.2f : 0.45f;
         }
         reticlePrevClip = state.ammoClip;
         reticlePrevWep  = wid;
@@ -689,8 +701,9 @@ public:
         float moveBloom = std::min(7.5f, std::max(0.0f, (moveSpeed - 0.8f) * 1.15f));
         if (state.inVehicle) moveBloom = std::min(6.0f, state.speedMs * 0.22f);
 
-        // Smooth exponential recoil recovery
-        reticleBloom = Lerp(reticleBloom, 0.0f, 1.0f - std::exp(-7.5f * dt));
+        // Smooth exponential recoil recovery (shotgun brackets slowly return over ~2-3s like GTA 6!)
+        float decayRate = isShotgun ? 1.35f : 7.5f;
+        reticleBloom = Lerp(reticleBloom, 0.0f, 1.0f - std::exp(-decayRate * dt));
 
         bool wantShow = !isMelee && !isSniperScoped && (rmbAim || reticleFireHold > 0.01f);
         reticleAlpha = Lerp(reticleAlpha, wantShow ? 1.0f : 0.0f, 1.0f - std::exp((wantShow ? -22.0f : -12.0f) * dt));
@@ -712,10 +725,9 @@ public:
         }
 
         const D3DCOLOR shCol  = UI::RGBA(0, 0, 0, static_cast<uint8_t>(165 * a));
-        const D3DCOLOR fgCol  = UI::RGBA(250, 252, 255, static_cast<uint8_t>(245 * a));
-        const D3DCOLOR dotCol = onTarget
-            ? UI::RGBA(255, 78, 88, static_cast<uint8_t>(255 * a))
-            : UI::RGBA(255, 255, 255, static_cast<uint8_t>(255 * a));
+        const D3DCOLOR fgCol  = onTarget
+            ? UI::RGBA(255, 112, 118, static_cast<uint8_t>(250 * a))
+            : UI::RGBA(250, 252, 255, static_cast<uint8_t>(245 * a));
         const D3DCOLOR subCol = UI::RGBA(225, 232, 240, static_cast<uint8_t>(190 * a));
 
         auto drawTick = [&](float x0, float y0, float x1, float y1, float thick, D3DCOLOR col) {
@@ -723,20 +735,15 @@ public:
             gfx.DrawLine(x0, y0, x1, y1, thick, col);
         };
 
-        // Crisp center dot (shared across all GTA 6 reticles)
-        float dotR = (wid == 9 ? 2.4f : 2.0f) * S;
-        gfx.DrawCircle(cx, cy, dotR + 1.2f * S, shCol, 14);
-        gfx.DrawCircle(cx, cy, dotR, dotCol, 14);
-
-        if (wid == 10 || wid == 11) {
-            // SHOTGUNS (Pump / Combat): Dynamic Pellet Spread Ring + 4 Cardinal Micro-Notches!
-            float ringR = 17.0f * S + spread * 1.15f;
-            gfx.DrawRingArc(cx, cy, ringR - 1.5f * S, ringR + 1.5f * S, 0.0f, 360.0f, shCol, 40);
-            gfx.DrawRingArc(cx, cy, ringR - 0.8f * S, ringR + 0.8f * S, 0.0f, 360.0f, fgCol, 40);
-            float nLen = 5.0f * S;
-            drawTick(cx - ringR - nLen, cy, cx - ringR + 1.0f * S, cy, 1.8f * S, fgCol);
-            drawTick(cx + ringR - 1.0f * S, cy, cx + ringR + nLen, cy, 1.8f * S, fgCol);
-            drawTick(cx, cy + ringR - 1.0f * S, cx, cy + ringR + nLen, 1.8f * S, fgCol);
+        // No center dot on any GTA 6 reticle!
+        if (isShotgun) {
+            // SHOTGUNS: GTA 6 curved (  ) parentheses brackets that expand outward on fire & slowly return!
+            // DrawRingArc takes (startDeg, sweepDeg): 0=Right, 90=Bottom, 180=Left, 270=Top!
+            float brkR = 16.5f * S + spread * 1.15f;
+            gfx.DrawRingArc(cx, cy, brkR - 1.5f * S, brkR + 1.5f * S, -34.0f, 68.0f, shCol, 24);
+            gfx.DrawRingArc(cx, cy, brkR - 1.5f * S, brkR + 1.5f * S, 146.0f, 68.0f, shCol, 24);
+            gfx.DrawRingArc(cx, cy, brkR - 0.75f * S, brkR + 0.75f * S, -34.0f, 68.0f, fgCol, 24);
+            gfx.DrawRingArc(cx, cy, brkR - 0.75f * S, brkR + 0.75f * S, 146.0f, 68.0f, fgCol, 24);
         } else if (wid == 12 || wid == 13) {
             // SMGs (Micro-UZI / MP5): Compact GTA 6 T-Reticle + Dynamic Curved Spray Brackets!
             float gap = 7.5f * S + spread * 0.85f;
@@ -829,6 +836,7 @@ public:
             case 75: outKind = WorldMap::MarkerKind::PayNSpray; return "PAY 'N' SPRAY";
             case 50: outKind = WorldMap::MarkerKind::Clothing;  return "CLOTHING SHOP";
             case 65: outKind = WorldMap::MarkerKind::Race;      return "STREET RACE";
+            case 0: case 1: case 2:
             case 3: case 4: case 5: outKind = WorldMap::MarkerKind::Mission; outLetter = '!'; return "ACTIVE OBJECTIVE";
             case 23: outKind = WorldMap::MarkerKind::Mission; outLetter = 'V'; return "VLAD GLEBOV";
             case 25: outKind = WorldMap::MarkerKind::Mission; outLetter = 'M'; return "MANNY ESCUELA";
@@ -855,6 +863,164 @@ public:
         }
     }
 
+    void PopulateWorldMapMarkerCard(int sp, WorldMap::MapMarker& m) const {
+        switch (sp) {
+            case 29:
+                m.subtitle = "Safe House";
+                m.description = "Rest to save your progress, change outfits at the wardrobe, and park vehicles outside.";
+                m.detailLabel = "SERVICES"; m.detailValue = "SAVE & WARDROBE"; m.detailIsCash = false;
+                break;
+            case 59:
+                m.subtitle = "Underground Weapons Dealer";
+                m.description = "Stock up on firearms, ammunition, grenades, and heavy body armor off the grid.";
+                m.detailLabel = "INVENTORY"; m.detailValue = "ARMS & ARMOR"; m.detailIsCash = false;
+                break;
+            case 75:
+                m.subtitle = "Body Shop & Respray";
+                m.description = "Repair vehicle damage and respray your car to lose pursuing LCPD units.";
+                m.detailLabel = "RESPRAY COST"; m.detailValue = "$100"; m.detailIsCash = true;
+                break;
+            case 50:
+                m.subtitle = "Apparel & Outfits";
+                m.description = "Browse jackets, suits, trousers, and footwear to refresh Niko's look.";
+                m.detailLabel = "STORE STATUS"; m.detailValue = "OPEN"; m.detailIsCash = false;
+                break;
+            case 65:
+                m.subtitle = "Illegal Street Circuit";
+                m.description = "Compete against Liberty City street racers in high-speed checkpoint runs.";
+                m.detailLabel = "PRIZE PURSE"; m.detailValue = "$500"; m.detailIsCash = true;
+                break;
+            case 0: case 1: case 2:
+            case 3: case 4: case 5: {
+                m.subtitle = "Active Mission Objective";
+                m.description = "Head to the marked objective to advance your current mission.";
+                m.detailLabel = "STATUS"; m.detailValue = "IN PROGRESS"; m.detailIsCash = false;
+                if (!liveMissionTitle.empty()) {
+                    m.label = liveMissionTitle;
+                    const auto& db = GetMissionDatabase();
+                    auto it = db.find(NormalizeMissionKey(liveMissionTitle));
+                    if (it != db.end()) {
+                        m.subtitle = std::string("Mission ") + std::to_string(it->second.number) + "  -  " + it->second.giver;
+                        m.detailLabel = "MISSION REWARD";
+                        m.detailValue = it->second.reward;
+                        m.detailIsCash = (std::string(it->second.reward).find('$') != std::string::npos);
+                    }
+                }
+                break;
+            }
+            case 23:
+                m.subtitle = "Story Mission  -  Broker";
+                m.description = "Collect debts and run dirty errands for local Russian loan shark Vlad Glebov.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$50 - $200"; m.detailIsCash = true;
+                break;
+            case 25:
+                m.subtitle = "Story Mission  -  Bohan";
+                m.description = "Clear South Bohan streets for ex-gangster turned documentary host Manny Escuela.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$1,000 - $1,500"; m.detailIsCash = true;
+                break;
+            case 26:
+                m.subtitle = "Story Mission  -  Broker";
+                m.description = "Back up Jamaican arms dealer Little Jacob on street deals and rival ambushes.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$200 - $250"; m.detailIsCash = true;
+                break;
+            case 27:
+                m.subtitle = "Story Mission  -  Bellic Enterprises";
+                m.description = "Help your cousin Roman keep his cab depot afloat and handle his growing debts.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$30 - $150"; m.detailIsCash = true;
+                break;
+            case 28:
+                m.subtitle = "Story Mission  -  Hove Beach";
+                m.description = "Carry out ruthless mob hits for volatile Russian syndicate boss Mikhail Faustin.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$200 - $700"; m.detailIsCash = true;
+                break;
+            case 31:
+                m.subtitle = "Story Mission  -  BOABO";
+                m.description = "Take on high-octane hits, exotic car boosts, and street races for Brucie Kibbutz.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$3,500 - $6,750"; m.detailIsCash = true;
+                break;
+            case 32:
+                m.subtitle = "Story Mission  -  Algonquin";
+                m.description = "Protect your old army friend Bernie Crane from blackmailers and Dimitri's thugs.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$6,000 - $6,500"; m.detailIsCash = true;
+                break;
+            case 33:
+                m.subtitle = "Story Mission  -  Triangle";
+                m.description = "Run covert off-the-books intelligence operations for a shadowy government contact.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$6,500 - $7,500"; m.detailIsCash = true;
+                break;
+            case 34:
+                m.subtitle = "Story Mission  -  Northwood";
+                m.description = "Help freshly paroled kingpin Dwayne Forge reclaim his strip club and old turf.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$6,000 - $6,250"; m.detailIsCash = true;
+                break;
+            case 35:
+                m.subtitle = "Story Mission  -  South Bohan";
+                m.description = "Guard high-stakes drug deals and recover stolen product for Elizabeta Torres.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$1,500 - $3,000"; m.detailIsCash = true;
+                break;
+            case 36:
+                m.subtitle = "Story Mission  -  Dukes";
+                m.description = "Pull off mob sabotage and kidnapping jobs for Irish crime boss Gerry McReary.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$9,000 - $9,500"; m.detailIsCash = true;
+                break;
+            case 37:
+                m.subtitle = "Story Mission  -  Alderney";
+                m.description = "Work as hired muscle for ambitious Alderney Don Jimmy Pegorino's crime family.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$9,000 - $13,000"; m.detailIsCash = true;
+                break;
+            case 38:
+                m.subtitle = "Story Mission  -  Acter";
+                m.description = "Escort shipments and eliminate former associates for paranoid veteran Derrick McReary.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$6,500 - $7,500"; m.detailIsCash = true;
+                break;
+            case 39:
+                m.subtitle = "Story Mission  -  Algonquin";
+                m.description = "Quietly erase blackmailers and political threats for corrupt Deputy Commissioner McReary.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$1,000 - $5,000"; m.detailIsCash = true;
+                break;
+            case 40:
+                m.subtitle = "Story Mission  -  Schottler";
+                m.description = "Execute high-level Commission hits for hospitalized Gambetti Don Jon Gravelli.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$12,000 - $15,000"; m.detailIsCash = true;
+                break;
+            case 41:
+                m.subtitle = "Friend Activity  -  Dukes";
+                m.description = "Spend time with Packie's sister Kate McReary around Liberty City.";
+                m.detailLabel = "RELATIONSHIP"; m.detailValue = "HANGOUT"; m.detailIsCash = false;
+                break;
+            case 42:
+                m.subtitle = "Story Mission  -  Dukes";
+                m.description = "Team up with Packie McReary for daring armed robberies, including the Bank of Liberty heist.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$7,500 - $250,000"; m.detailIsCash = true;
+                break;
+            case 43:
+                m.subtitle = "Story Mission  -  Alderney";
+                m.description = "Intercept rival Triad shipments and run clean mob business for Pegorino captain Phil Bell.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$7,500 - $12,000"; m.detailIsCash = true;
+                break;
+            case 44:
+                m.subtitle = "Story Mission  -  Northwood";
+                m.description = "Take lucrative contract hits and turf jobs for flashy Northwood hustler Playboy X.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$6,500 - $6,750"; m.detailIsCash = true;
+                break;
+            case 45:
+                m.subtitle = "Story Mission  -  Little Italy";
+                m.description = "Track missing diamonds and settle scores for Pegorino capo Ray Boccino.";
+                m.detailLabel = "MISSION PAYOUT"; m.detailValue = "$8,500 - $11,000"; m.detailIsCash = true;
+                break;
+            case 78:
+                m.subtitle = "Side Contract";
+                m.description = "Complete an optional contract job around Liberty City for extra cash.";
+                m.detailLabel = "EST. PAYOUT"; m.detailValue = "$2,000 - $5,000"; m.detailIsCash = true;
+                break;
+            default:
+                m.subtitle = "Liberty City Contact";
+                m.description = "Travel to this marker to start an available mission or activity.";
+                m.detailLabel = "TYPE"; m.detailValue = "MISSION"; m.detailIsCash = false;
+                break;
+        }
+    }
+
     void RefreshWorldMapDataSEH() {
         __try { RefreshWorldMapDataUnsafe(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
@@ -862,13 +1028,26 @@ public:
     void RefreshWorldMapDataUnsafe() {
         std::vector<WorldMap::MapMarker> tmpMarkers;
         std::vector<WorldMap::GpsPoint2D> tmpGps;
+        std::vector<CompassBlip> tmpCompass;
         bool tmpHasWp = false;
         float tmpWpX = 0.0f, tmpWpY = 0.0f;
 
-        // 1) Scan all live GTA IV blips across the entire Liberty City map (SAFELY on Real Script Thread!)
+        // 1) Scan all live GTA IV blips across the entire Liberty City map (SAFELY on Real Script Thread ONLY!)
         if (natives.getFirstBlipInfoId && natives.getBlipCoords) {
+            // Pre-query active waypoint (sprite 8) first so we know which POI/mission icon is tracked!
+            {
+                int32_t wpBlip = natives.Invoke<int32_t>(natives.getFirstBlipInfoId, 8);
+                if (wpBlip != 0 && (!natives.doesBlipExist || natives.Invoke<uint32_t>(natives.doesBlipExist, wpBlip) != 0)) {
+                    GTA4::Vec3 bp{ 0, 0, 0 };
+                    natives.InvokeVoid(natives.getBlipCoords, wpBlip, &bp);
+                    if (std::fabs(bp.x) > 0.1f || std::fabs(bp.y) > 0.1f) {
+                        tmpHasWp = true; tmpWpX = bp.x; tmpWpY = bp.y;
+                    }
+                }
+            }
+
             static const int kMapSprites[] = {
-                3, 4, 5, 8,
+                0, 1, 2, 3, 4, 5, 8,
                 23, 25, 26, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
                 53, 55, 65, 69, 74, 76, 78, 80, 92,
                 29, 59, 75, 50,
@@ -883,20 +1062,60 @@ public:
                 int32_t blip = natives.Invoke<int32_t>(natives.getFirstBlipInfoId, sp);
                 int guard = 0;
                 while (blip != 0 && guard++ < 16) {
-                    if (!natives.doesBlipExist || natives.Invoke<uint32_t>(natives.doesBlipExist, blip) != 0) {
+                    bool isOwnCustomBlip = (blip == personalVehBlip);
+                    if (!isOwnCustomBlip && gasBlipsCreated) {
+                        for (int g = 0; g < 12; ++g) {
+                            if (gasStationBlips[g] != 0 && blip == gasStationBlips[g]) { isOwnCustomBlip = true; break; }
+                        }
+                    }
+                    if (!isOwnCustomBlip && (!natives.doesBlipExist || natives.Invoke<uint32_t>(natives.doesBlipExist, blip) != 0)) {
                         GTA4::Vec3 bp{ 0, 0, 0 };
                         natives.InvokeVoid(natives.getBlipCoords, blip, &bp);
                         if (std::fabs(bp.x) > 0.1f || std::fabs(bp.y) > 0.1f) {
-                            if (sp == 8) {
-                                tmpHasWp = true;
-                                tmpWpX = bp.x;
-                                tmpWpY = bp.y;
-                            } else {
-                                WorldMap::MapMarker m{};
-                                m.x = bp.x; m.y = bp.y; m.z = bp.z;
-                                m.color = bg;
-                                m.label = DescribeWorldMapSpriteName(sp, m.kind, m.letter);
-                                tmpMarkers.push_back(m);
+                            bool skipPoliceBlip = false;
+                            if (sp <= 2 && state.wantedLevel > 0) {
+                                // Filter out ALL police car & cop-on-foot radar blips (which also use sprite 0!)
+                                if (natives.IsNearAnyPoliceEntitySEH(bp.x, bp.y, 18.0f,
+                                        policeGroundHashes, 12, policeAirHashes, 3, copPedHashes, 10)) {
+                                    skipPoliceBlip = true;
+                                } else if (natives.getBlipColour) {
+                                    int32_t bCol = 0;
+                                    natives.InvokeVoid(natives.getBlipColour, blip, &bCol);
+                                    if (bCol == 1 || bCol == 3) skipPoliceBlip = true; // Red / Blue cop blip
+                                }
+                            }
+                            if (!skipPoliceBlip) {
+                                float dx = bp.x - state.pos.x;
+                                float dy = bp.y - state.pos.y;
+                                float dist = std::sqrt(dx * dx + dy * dy);
+                                bool nearWp = tmpHasWp && (sp != 8) && ((bp.x - tmpWpX) * (bp.x - tmpWpX) + (bp.y - tmpWpY) * (bp.y - tmpWpY) < 42.0f * 42.0f);
+                                bool isObj  = (sp >= 0 && sp <= 5);
+                                if (sp == 8) {
+                                    tmpHasWp = true;
+                                    tmpWpX = bp.x;
+                                    tmpWpY = bp.y;
+                                } else {
+                                    WorldMap::MapMarker m{};
+                                    m.x = bp.x; m.y = bp.y; m.z = bp.z;
+                                    m.color = bg;
+                                    m.label = DescribeWorldMapSpriteName(sp, m.kind, m.letter);
+                                    PopulateWorldMapMarkerCard(sp, m);
+                                    tmpMarkers.push_back(m);
+                                }
+                                if (isMission || nearWp || dist < 450.0f) {
+                                    CompassBlip cb{};
+                                    cb.bearingDeg = NormalizeDeg(std::atan2(dx, dy) * (180.0f / UI::kPi));
+                                    cb.dist       = dist;
+                                    cb.worldX     = bp.x;
+                                    cb.worldY     = bp.y;
+                                    cb.sprite     = sp;
+                                    cb.tag        = tag;
+                                    cb.bgCol      = bg;
+                                    cb.fgCol      = fg;
+                                    cb.isMission  = isMission || nearWp;
+                                    cb.isTracked  = nearWp || isObj || (sp == 8);
+                                    tmpCompass.push_back(cb);
+                                }
                             }
                         }
                     }
@@ -908,17 +1127,49 @@ public:
             }
         }
 
-        // 2) Add ALL 12 exact Liberty City Gas Stations
+        // 2) Add ALL 12 exact Liberty City Gas Stations (plus nearest / tracked one to compass!)
         if (cfg.enableFuelSystem) {
             int stCount = 0;
             const GasStationInfo* stations = GetGasStations(stCount);
+            float bestD2 = 420.0f * 420.0f;
+            int bestIdx = -1, trackedSt = -1;
             for (int i = 0; i < stCount; ++i) {
                 WorldMap::MapMarker m{};
                 m.x = stations[i].x; m.y = stations[i].y; m.z = stations[i].z;
                 m.kind  = WorldMap::MarkerKind::GasStation;
                 m.color = UI::RGBA(246, 184, 58, 255);
                 m.label = stations[i].name ? stations[i].name : "GAS STATION";
+                m.subtitle = "Fuel & Service Station";
+                m.description = "Pull up to the pumps and hold E to refuel your vehicle and perform light repairs.";
+                m.detailLabel = "SERVICE"; m.detailValue = "REFUEL & REPAIR"; m.detailIsCash = false;
                 tmpMarkers.push_back(m);
+
+                if (tmpHasWp && ((stations[i].x - tmpWpX) * (stations[i].x - tmpWpX) + (stations[i].y - tmpWpY) * (stations[i].y - tmpWpY) < 42.0f * 42.0f)) {
+                    trackedSt = i;
+                }
+                if (state.inVehicle) {
+                    float dx = stations[i].x - state.pos.x;
+                    float dy = stations[i].y - state.pos.y;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < bestD2) { bestD2 = d2; bestIdx = i; }
+                }
+            }
+            int showIdx = (trackedSt >= 0) ? trackedSt : bestIdx;
+            if (showIdx >= 0) {
+                float dx = stations[showIdx].x - state.pos.x;
+                float dy = stations[showIdx].y - state.pos.y;
+                CompassBlip cb{};
+                cb.bearingDeg = NormalizeDeg(std::atan2(dx, dy) * (180.0f / UI::kPi));
+                cb.dist       = std::sqrt(dx * dx + dy * dy);
+                cb.worldX     = stations[showIdx].x;
+                cb.worldY     = stations[showIdx].y;
+                cb.sprite     = 999;
+                cb.tag        = "";
+                cb.bgCol      = (animFuel < 0.28f || showIdx == trackedSt) ? UI::RGBA(250, 195, 65, 245) : UI::RGBA(54, 224, 168, 235);
+                cb.fgCol      = UI::RGBA(14, 18, 24, 255);
+                cb.isMission  = (showIdx == trackedSt);
+                cb.isTracked  = (showIdx == trackedSt);
+                tmpCompass.push_back(cb);
             }
         }
 
@@ -929,7 +1180,46 @@ public:
             m.kind  = WorldMap::MarkerKind::PersonalCar;
             m.color = UI::RGBA(72, 222, 244, 255);
             m.label = "NIKO'S " + (personalVehName.empty() ? std::string("CAR") : personalVehName);
+            m.subtitle = "Personal Vehicle";
+            m.description = "Your saved personal vehicle — track it here or call it to your location from the Items wheel.";
+            m.detailLabel = "DELIVERY"; m.detailValue = "TAB -> ITEMS"; m.detailIsCash = false;
             tmpMarkers.push_back(m);
+
+            float dx = personalVehPos.x - state.pos.x;
+            float dy = personalVehPos.y - state.pos.y;
+            float dist = std::sqrt(dx * dx + dy * dy);
+            if (dist > 4.0f) {
+                bool nearWp = tmpHasWp && ((personalVehPos.x - tmpWpX) * (personalVehPos.x - tmpWpX) + (personalVehPos.y - tmpWpY) * (personalVehPos.y - tmpWpY) < 42.0f * 42.0f);
+                CompassBlip cb{};
+                cb.bearingDeg = NormalizeDeg(std::atan2(dx, dy) * (180.0f / UI::kPi));
+                cb.dist       = dist;
+                cb.worldX     = personalVehPos.x;
+                cb.worldY     = personalVehPos.y;
+                cb.sprite     = 998;
+                cb.tag        = "";
+                cb.bgCol      = UI::RGBA(76, 212, 255, 245);
+                cb.fgCol      = UI::RGBA(14, 18, 24, 255);
+                cb.isMission  = true;
+                cb.isTracked  = nearWp;
+                tmpCompass.push_back(cb);
+            }
+        }
+
+        // Deduplicate: if a real map POI/mission icon is tracked by the waypoint, hide the redundant sp==8 pin on compass!
+        if (tmpHasWp) {
+            bool anyNonWpTracked = false;
+            for (const auto& cb : tmpCompass) {
+                if (cb.sprite != 8 && cb.isTracked &&
+                    ((cb.worldX - tmpWpX) * (cb.worldX - tmpWpX) + (cb.worldY - tmpWpY) * (cb.worldY - tmpWpY) < 42.0f * 42.0f)) {
+                    anyNonWpTracked = true; break;
+                }
+            }
+            if (anyNonWpTracked) {
+                tmpCompass.erase(
+                    std::remove_if(tmpCompass.begin(), tmpCompass.end(),
+                        [](const CompassBlip& cb) { return cb.sprite == 8; }),
+                    tmpCompass.end());
+            }
         }
 
         // 4) Read live GTA IV GPS route polyline (slot 1 = Waypoint, slot 0 = Mission)
@@ -947,6 +1237,7 @@ public:
         if (!mapDataLock.test_and_set(std::memory_order_acquire)) {
             worldMapMarkers.swap(tmpMarkers);
             worldMapGps.swap(tmpGps);
+            worldMapCompassBlips.swap(tmpCompass);
             worldMapHasWp = tmpHasWp;
             worldMapWpX   = tmpWpX;
             worldMapWpY   = tmpWpY;
@@ -1424,19 +1715,15 @@ public:
     }
 
     void UpdateRadarExpand(float dt) {
-        // Snapshot the unmodified base HUD_RADAR rect once on first live frame
+        // Always enforce GTA 6 wide widescreen minimap proportions on fresh GTA IV installs
+        // (fixes squished square vanilla hud.dat minimap without requiring manual hud.dat edits!)
         if (!hasBaseRadarRect) {
-            float tx = 0.0f, ty = 0.0f, tw = 0.0f, th = 0.0f;
-            bool ok = false;
-            __try {
-                float* src = pRadarCompPos ? pRadarCompPos : pHudRadarPosSize;
-                if (src) {
-                    tx = src[0]; ty = src[1]; tw = src[2]; th = src[3];
-                    if (tx >= 0.0f && tx < 0.5f && ty > 0.4f && ty < 1.0f && tw > 0.05f && th > 0.05f) ok = true;
-                }
-            } __except (EXCEPTION_EXECUTE_HANDLER) {}
-            if (ok) {
-                baseRadarX = tx; baseRadarY = ty; baseRadarW = tw; baseRadarH = th;
+            float* src = pRadarCompPos ? pRadarCompPos : pHudRadarPosSize;
+            if (src) {
+                baseRadarX = 0.018f;
+                baseRadarY = 0.768f;
+                baseRadarW = 0.258f;
+                baseRadarH = 0.206f;
                 hasBaseRadarRect = true;
             }
         }
@@ -1990,10 +2277,11 @@ public:
         outMission = false;
         outFg = UI::RGBA(255, 255, 255, 255);
         switch (sprite) {
+            case 0: case 1: case 2:
             case 3: case 4: case 5:
-                outTag = "!"; outBg = UI::RGBA(235, 190, 35, 245); outFg = UI::RGBA(15, 18, 22, 255); outMission = true; return true;
+                outTag = "!"; outBg = UI::RGBA(252, 206, 44, 255); outFg = UI::RGBA(15, 18, 22, 255); outMission = true; return true;
             case 8:
-                outTag = "W"; outBg = UI::RGBA(244, 128, 186, 250); outFg = UI::RGBA(15, 18, 24, 255); outMission = true; return true;
+                outTag = "W"; outBg = UI::RGBA(252, 206, 44, 255); outFg = UI::RGBA(15, 18, 24, 255); outMission = true; return true;
             case 23: outTag = "V";  outBg = UI::RGBA(245, 248, 255, 245); outFg = UI::RGBA(16, 18, 24, 255); outMission = true; return true;
             case 25: outTag = "M";  outBg = UI::RGBA(245, 248, 255, 245); outFg = UI::RGBA(16, 18, 24, 255); outMission = true; return true;
             case 26: outTag = "LJ"; outBg = UI::RGBA(245, 248, 255, 245); outFg = UI::RGBA(16, 18, 24, 255); outMission = true; return true;
@@ -2042,12 +2330,26 @@ public:
         if (!natives.getFirstBlipInfoId || !natives.getBlipCoords) return;
 
         static const int kWatchSprites[] = {
-            3, 4, 5, 8,
+            0, 1, 2, 3, 4, 5, 8,
             23, 25, 26, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
             53, 55, 65, 69, 74, 76, 78, 80, 92,
             29, 59, 75, 50,
             95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 118, 119
         };
+
+        // Pre-query active waypoint coordinates so any map icon tracked by a waypoint gets the GTA 6 tracked ring!
+        bool hasWp = false;
+        float wpX = 0.0f, wpY = 0.0f;
+        {
+            int32_t wpBlip = natives.Invoke<int32_t>(natives.getFirstBlipInfoId, 8);
+            if (wpBlip != 0 && (!natives.doesBlipExist || natives.Invoke<uint32_t>(natives.doesBlipExist, wpBlip) != 0)) {
+                GTA4::Vec3 bp{ 0, 0, 0 };
+                natives.InvokeVoid(natives.getBlipCoords, wpBlip, &bp);
+                if (std::fabs(bp.x) > 0.1f || std::fabs(bp.y) > 0.1f) {
+                    hasWp = true; wpX = bp.x; wpY = bp.y;
+                }
+            }
+        }
 
         for (int sp : kWatchSprites) {
             const char* tag = "";
@@ -2058,22 +2360,33 @@ public:
             int32_t blip = natives.Invoke<int32_t>(natives.getFirstBlipInfoId, sp);
             int guard = 0;
             while (blip != 0 && guard++ < 8) {
-                if (!natives.doesBlipExist || natives.Invoke<uint32_t>(natives.doesBlipExist, blip) != 0) {
+                bool isOwnCustomBlip = (blip == personalVehBlip);
+                if (!isOwnCustomBlip && gasBlipsCreated) {
+                    for (int g = 0; g < 12; ++g) {
+                        if (gasStationBlips[g] != 0 && blip == gasStationBlips[g]) { isOwnCustomBlip = true; break; }
+                    }
+                }
+                if (!isOwnCustomBlip && (!natives.doesBlipExist || natives.Invoke<uint32_t>(natives.doesBlipExist, blip) != 0)) {
                     GTA4::Vec3 bp{ 0, 0, 0 };
                     natives.InvokeVoid(natives.getBlipCoords, blip, &bp);
                     if (std::fabs(bp.x) > 0.1f || std::fabs(bp.y) > 0.1f) {
                         float dx = bp.x - state.pos.x;
                         float dy = bp.y - state.pos.y;
                         float dist = std::sqrt(dx * dx + dy * dy);
-                        if (isMission || dist < 450.0f) {
+                        bool nearWp = hasWp && (sp != 8) && ((bp.x - wpX) * (bp.x - wpX) + (bp.y - wpY) * (bp.y - wpY) < 42.0f * 42.0f);
+                        bool isObj  = (sp >= 0 && sp <= 5);
+                        if (isMission || nearWp || dist < 450.0f) {
                             CompassBlip cb{};
                             cb.bearingDeg = NormalizeDeg(std::atan2(dx, dy) * (180.0f / UI::kPi));
                             cb.dist       = dist;
+                            cb.worldX     = bp.x;
+                            cb.worldY     = bp.y;
                             cb.sprite     = sp;
                             cb.tag        = tag;
                             cb.bgCol      = bg;
                             cb.fgCol      = fg;
-                            cb.isMission  = isMission;
+                            cb.isMission  = isMission || nearWp;
+                            cb.isTracked  = nearWp || isObj || (sp == 8);
                             state.compassBlips.push_back(cb);
                         }
                     }
@@ -2085,29 +2398,39 @@ public:
             }
         }
 
-        // Also show the nearest Liberty City Gas Station on the compass when driving (or low fuel)!
-        if (cfg.enableFuelSystem && state.inVehicle) {
+        // Also show the nearest Liberty City Gas Station (or any gas station tracked by waypoint!)
+        if (cfg.enableFuelSystem) {
             int stCount = 0;
             const GasStationInfo* stations = GetGasStations(stCount);
             float bestD2 = 420.0f * 420.0f;
             int bestIdx  = -1;
+            int trackedSt = -1;
             for (int i = 0; i < stCount; ++i) {
-                float dx = stations[i].x - state.pos.x;
-                float dy = stations[i].y - state.pos.y;
-                float d2 = dx * dx + dy * dy;
-                if (d2 < bestD2) { bestD2 = d2; bestIdx = i; }
+                if (hasWp && ((stations[i].x - wpX) * (stations[i].x - wpX) + (stations[i].y - wpY) * (stations[i].y - wpY) < 42.0f * 42.0f)) {
+                    trackedSt = i;
+                }
+                if (state.inVehicle) {
+                    float dx = stations[i].x - state.pos.x;
+                    float dy = stations[i].y - state.pos.y;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < bestD2) { bestD2 = d2; bestIdx = i; }
+                }
             }
-            if (bestIdx >= 0) {
-                float dx = stations[bestIdx].x - state.pos.x;
-                float dy = stations[bestIdx].y - state.pos.y;
+            int showIdx = (trackedSt >= 0) ? trackedSt : bestIdx;
+            if (showIdx >= 0) {
+                float dx = stations[showIdx].x - state.pos.x;
+                float dy = stations[showIdx].y - state.pos.y;
                 CompassBlip cb{};
                 cb.bearingDeg = NormalizeDeg(std::atan2(dx, dy) * (180.0f / UI::kPi));
-                cb.dist       = std::sqrt(bestD2);
+                cb.dist       = std::sqrt(dx * dx + dy * dy);
+                cb.worldX     = stations[showIdx].x;
+                cb.worldY     = stations[showIdx].y;
                 cb.sprite     = 999;
                 cb.tag        = "";
-                cb.bgCol      = (animFuel < 0.28f) ? UI::RGBA(250, 195, 65, 245) : UI::RGBA(54, 224, 168, 235);
+                cb.bgCol      = (animFuel < 0.28f || showIdx == trackedSt) ? UI::RGBA(250, 195, 65, 245) : UI::RGBA(54, 224, 168, 235);
                 cb.fgCol      = UI::RGBA(14, 18, 24, 255);
-                cb.isMission  = false;
+                cb.isMission  = (showIdx == trackedSt);
+                cb.isTracked  = (showIdx == trackedSt);
                 state.compassBlips.push_back(cb);
             }
         }
@@ -2117,16 +2440,38 @@ public:
             float dx = personalVehPos.x - state.pos.x;
             float dy = personalVehPos.y - state.pos.y;
             float dist = std::sqrt(dx * dx + dy * dy);
+            bool nearWp = hasWp && ((personalVehPos.x - wpX) * (personalVehPos.x - wpX) + (personalVehPos.y - wpY) * (personalVehPos.y - wpY) < 42.0f * 42.0f);
             if (dist > 4.0f) {
                 CompassBlip cb{};
                 cb.bearingDeg = NormalizeDeg(std::atan2(dx, dy) * (180.0f / UI::kPi));
                 cb.dist       = dist;
+                cb.worldX     = personalVehPos.x;
+                cb.worldY     = personalVehPos.y;
                 cb.sprite     = 998;
                 cb.tag        = "";
                 cb.bgCol      = UI::RGBA(76, 212, 255, 245);
                 cb.fgCol      = UI::RGBA(14, 18, 24, 255);
                 cb.isMission  = true;
+                cb.isTracked  = nearWp;
                 state.compassBlips.push_back(cb);
+            }
+        }
+
+        // If a real map POI/mission icon is tracked by the active waypoint, remove the redundant generic sp==8 pin!
+        if (hasWp) {
+            bool anyNonWpTrackedByWp = false;
+            for (const auto& cb : state.compassBlips) {
+                if (cb.sprite != 8 && cb.isTracked &&
+                    ((cb.worldX - wpX) * (cb.worldX - wpX) + (cb.worldY - wpY) * (cb.worldY - wpY) < 42.0f * 42.0f)) {
+                    anyNonWpTrackedByWp = true;
+                    break;
+                }
+            }
+            if (anyNonWpTrackedByWp) {
+                state.compassBlips.erase(
+                    std::remove_if(state.compassBlips.begin(), state.compassBlips.end(),
+                        [](const CompassBlip& cb) { return cb.sprite == 8; }),
+                    state.compassBlips.end());
             }
         }
     }
@@ -2437,29 +2782,15 @@ public:
             }
         }
 
-        // Live LCPD Dispatch telemetry (SPOTTED vs EVADING + live nearby ground/air units)
+        // Live LCPD Dispatch telemetry (SPOTTED vs EVADING; unit pool scans run safely on Real Script Thread!)
         if (state.wantedLevel > 0) {
             state.wantedEvading = natives.playerHasGreyedOutStars &&
                 (natives.Invoke<uint32_t>(natives.playerHasGreyedOutStars, playerId) != 0);
-            policePollAccum += dt;
-            if (policePollAccum >= 0.15f || state.wantedLevel != prevWantedLevel) {
-                policePollAccum = 0.0f;
-                int gUnits = 0, aUnits = 0, uCount = 0;
-                natives.ScanNearbyPoliceSEH(state.pos, state.inVehicle, state.wantedLevel,
-                    policeGroundHashes, 12, policeAirHashes, 3, gUnits, aUnits,
-                    policeUnits, 48, &uCount);
-                natives.ScanNearbyCopPedsSEH(ped, state.pos,
-                    copPedHashes, 10, policeUnits, 48, uCount);
-                state.policeGroundUnits = gUnits;
-                state.policeAirUnits    = aUnits;
-                policeUnitCount         = uCount;
-            }
         } else {
             state.wantedEvading     = false;
             state.policeGroundUnits = 0;
             state.policeAirUnits    = 0;
             policeUnitCount         = 0;
-            policePollAccum         = 0.5f;
         }
         prevWantedLevel = state.wantedLevel;
 
@@ -2648,9 +2979,11 @@ public:
         }
 
         blipPollAccum += dt;
-        if (blipPollAccum >= 0.16f) {
+        // Compass blips are populated safely on the Real Script Thread in RefreshWorldMapDataUnsafe()!
+        // Snapshot here (non-blocking) to avoid ANY concurrent GET_FIRST/NEXT_BLIP_INFO_ID race crashes!
+        if (blipPollAccum >= 0.08f) {
             blipPollAccum = 0.0f;
-            PollCompassBlipsUnsafe();
+            SnapshotWorldMapForRender();
         }
 
         if (wheelOpen) {
@@ -3070,10 +3403,25 @@ public:
             natives.InvokeVoid(natives.applyWantedLevelChange, pid);
         }
 
-        // 0b) Refresh 3D World Map / 3D Minimap markers SAFELY on the Real Script Thread (every ~60 ticks = ~1s!)
+        // 0b) Refresh police units & 3D World Map / Minimap / Compass blips SAFELY on the Real Script Thread!
         ++mapScriptTicks;
+        if (state.wantedLevel > 0 && (mapScriptTicks % 20u) == 0u) {
+            uint32_t pid = natives.getPlayerId ? natives.Invoke<uint32_t>(natives.getPlayerId) : 0;
+            uint32_t ped = 0;
+            if (natives.getPlayerChar) natives.InvokeVoid(natives.getPlayerChar, pid, &ped);
+            int gUnits = 0, aUnits = 0, uCount = 0;
+            natives.ScanNearbyPoliceSEH(state.pos, state.inVehicle, state.wantedLevel,
+                policeGroundHashes, 12, policeAirHashes, 3, gUnits, aUnits,
+                policeUnits, 48, &uCount);
+            natives.ScanNearbyCopPedsSEH(ped, state.pos,
+                copPedHashes, 10, policeUnits, 48, uCount);
+            state.policeGroundUnits = gUnits;
+            state.policeAirUnits    = aUnits;
+            policeUnitCount         = uCount;
+        }
         if (mapRefreshRequested.exchange(false, std::memory_order_relaxed) ||
-            ((worldMap.isOpen || Is3DMinimapActive()) && (mapScriptTicks % 60u) == 0u)) {
+            ((worldMap.isOpen || Is3DMinimapActive()) && (mapScriptTicks % 45u) == 0u) ||
+            (cfg.showCompass && (mapScriptTicks % 60u) == 0u)) {
             RefreshWorldMapDataUnsafe();
         }
 
@@ -4666,44 +5014,79 @@ private:
             }
         }
 
-        for (const auto& b : state.compassBlips) {
-            float delta = AngleDeltaDeg(b.bearingDeg, state.headingDeg);
-            if (!b.isMission && std::fabs(delta) > fovDeg * 0.47f) continue;
-            float clamped = std::max(-fovDeg * 0.48f, std::min(fovDeg * 0.48f, delta));
-            float bx = cx + clamped * pxPerDeg;
-            float by = rowY + 9.0f * S;
-            float fade = b.isMission ? 1.0f : Clamp01(1.0f - std::pow(std::fabs(delta) / (fovDeg * 0.47f), 3.0f));
-            float r = (b.isMission ? 10.0f : 8.5f) * S;
+        // Draw non-tracked blips first, then tracked blips on top with GTA 6 4-arc tracking ring + live distance!
+        for (int pass = 0; pass < 2; ++pass) {
+            bool drawTrackedPass = (pass == 1);
+            for (const auto& b : state.compassBlips) {
+                if (b.isTracked != drawTrackedPass) continue;
+                float delta = AngleDeltaDeg(b.bearingDeg, state.headingDeg);
+                if (!b.isMission && !b.isTracked && std::fabs(delta) > fovDeg * 0.47f) continue;
+                float clamped = std::max(-fovDeg * 0.48f, std::min(fovDeg * 0.48f, delta));
+                float bx = cx + clamped * pxPerDeg;
+                float by = rowY + 9.0f * S;
+                float fade = (b.isMission || b.isTracked) ? 1.0f : Clamp01(1.0f - std::pow(std::fabs(delta) / (fovDeg * 0.47f), 3.0f));
+                float r = (b.isTracked ? 11.0f : (b.isMission ? 10.0f : 8.5f)) * S;
 
-            gfx.DrawRoundedRect(bx - r - 1.2f * S, by - r - 1.2f * S, (r + 1.2f * S) * 2.0f, (r + 1.2f * S) * 2.0f,
-                4.5f * S, UI::RGBA(10, 12, 18, static_cast<uint8_t>(230 * fade)), 8);
-            gfx.DrawRoundedRect(bx - r, by - r, r * 2.0f, r * 2.0f,
-                3.8f * S, UI::WithAlpha(b.bgCol, fade), 8);
+                if (b.isTracked) {
+                    // GTA 6 Tracked Marker: circular badge + 4-segment cyan tracking ring + distance below!
+                    // DrawRingArc takes (startDeg, sweepDeg): 4 x 60 deg arcs with crisp 30 deg diagonal gaps!
+                    float ringIn  = r + 3.0f * S;
+                    float ringOut = r + 5.6f * S;
+                    D3DCOLOR trackCyan = UI::RGBA(104, 232, 236, 255);
+                    D3DCOLOR ringSh    = UI::RGBA(8, 12, 18, 200);
+                    static const float kArcStarts[4] = { -30.0f, 60.0f, 150.0f, 240.0f };
+                    for (int aIdx = 0; aIdx < 4; ++aIdx) {
+                        gfx.DrawRingArc(bx, by, ringIn - 1.0f * S, ringOut + 1.0f * S, kArcStarts[aIdx], 60.0f, ringSh, 16);
+                        gfx.DrawRingArc(bx, by, ringIn, ringOut, kArcStarts[aIdx], 60.0f, trackCyan, 16);
+                    }
+                    gfx.DrawCircle(bx, by, r + 1.6f * S, UI::RGBA(10, 12, 18, 240), 24);
+                    gfx.DrawCircle(bx, by, r, b.bgCol, 24);
+                } else {
+                    gfx.DrawRoundedRect(bx - r - 1.2f * S, by - r - 1.2f * S, (r + 1.2f * S) * 2.0f, (r + 1.2f * S) * 2.0f,
+                        4.5f * S, UI::RGBA(10, 12, 18, static_cast<uint8_t>(230 * fade)), 8);
+                    gfx.DrawRoundedRect(bx - r, by - r, r * 2.0f, r * 2.0f,
+                        3.8f * S, UI::WithAlpha(b.bgCol, fade), 8);
+                }
 
-            // Draw crisp vector icons for non-mission POIs (Waypoint, Safehouse, Gun Shop, Pay 'n' Spray, Clothing, Race, Gas)
-            // Keep mission giver letters (V, M, LJ, R, F, B, U, D, E, etc.) as text!
-            D3DCOLOR fgC = UI::WithAlpha(b.fgCol, fade);
-            float iconSz = r * 1.45f;
-            if (b.sprite == 8) {
-                gfx.DrawPinIcon(bx, by, iconSz, fgC);
-            } else if (b.sprite == 29) {
-                gfx.DrawHomeIcon(bx, by, iconSz, fgC);
-            } else if (b.sprite == 59) {
-                gfx.DrawPistolIcon(bx, by, iconSz, fgC);
-            } else if (b.sprite == 75) {
-                gfx.DrawSprayWrenchIcon(bx, by, iconSz, fgC);
-            } else if (b.sprite == 50) {
-                gfx.DrawShirtIcon(bx, by, iconSz, fgC);
-            } else if (b.sprite == 65) {
-                gfx.DrawFlagIcon(bx, by, iconSz, fgC);
-            } else if (b.sprite == 999) {
-                gfx.DrawFuelPumpIcon(bx, by, iconSz * 0.95f, fgC);
-            } else if (b.sprite == 998) {
-                gfx.DrawCarBodyIcon(bx, by, iconSz, fgC);
-            } else {
-                float fontSz = (std::strlen(b.tag) > 1 ? 11.0f : 13.0f) * S;
-                gfx.DrawText(b.tag, bx, by - fontSz * 0.56f, UI::FontStyle::CoolveticaBold, fontSz,
-                    fgC, UI::Align::Center, false);
+                // Draw crisp vector icons for non-mission POIs (Waypoint, Safehouse, Gun Shop, Pay 'n' Spray, Clothing, Race, Gas)
+                // Keep mission giver letters (V, M, LJ, R, F, B, U, D, E, etc.) as text!
+                D3DCOLOR fgC = UI::WithAlpha(b.fgCol, fade);
+                float iconSz = r * 1.45f;
+                if (b.sprite == 8) {
+                    gfx.DrawPinIcon(bx, by, iconSz, fgC);
+                } else if (b.sprite == 29) {
+                    gfx.DrawHomeIcon(bx, by, iconSz, fgC);
+                } else if (b.sprite == 59) {
+                    gfx.DrawPistolIcon(bx, by, iconSz, fgC);
+                } else if (b.sprite == 75) {
+                    gfx.DrawSprayWrenchIcon(bx, by, iconSz, fgC);
+                } else if (b.sprite == 50) {
+                    gfx.DrawShirtIcon(bx, by, iconSz, fgC);
+                } else if (b.sprite == 65) {
+                    gfx.DrawFlagIcon(bx, by, iconSz, fgC);
+                } else if (b.sprite == 999) {
+                    gfx.DrawFuelPumpIcon(bx, by, iconSz * 0.95f, fgC);
+                } else if (b.sprite == 998) {
+                    gfx.DrawCarBodyIcon(bx, by, iconSz, fgC);
+                } else {
+                    float fontSz = (std::strlen(b.tag) > 1 ? 11.0f : 13.5f) * S;
+                    gfx.DrawText(b.tag, bx, by - fontSz * 0.56f, UI::FontStyle::CoolveticaBold, fontSz,
+                        fgC, UI::Align::Center, false);
+                }
+
+                if (b.isTracked && b.dist >= 1.0f) {
+                    char distStr[24]{};
+                    if (cfg.useMph) {
+                        float miles = b.dist / 1609.344f;
+                        if (miles >= 0.10f) std::snprintf(distStr, sizeof(distStr), "%.2f mi", miles);
+                        else                std::snprintf(distStr, sizeof(distStr), "%d ft", static_cast<int>(std::round(b.dist * 3.28084f)));
+                    } else {
+                        if (b.dist >= 1000.0f) std::snprintf(distStr, sizeof(distStr), "%.2f km", b.dist / 1000.0f);
+                        else                   std::snprintf(distStr, sizeof(distStr), "%d m", static_cast<int>(std::round(b.dist)));
+                    }
+                    gfx.DrawText(distStr, bx, by + r + 7.5f * S, UI::FontStyle::CoolveticaBold, 11.5f * S,
+                        UI::RGBA(248, 250, 255, 245), UI::Align::Center, true);
+                }
             }
         }
 
@@ -5099,8 +5482,9 @@ private:
 
         for (int i = 0; i < policeUnitCount && drawn < 5; ++i) {
             const auto& u = policeUnits[i];
-            float prox = Clamp01(1.0f - (u.dist / 185.0f));
-            if (prox <= 0.08f) continue;
+            float rawProx = Clamp01(1.0f - (u.dist / 225.0f));
+            if (rawProx <= 0.06f) continue;
+            float prox = std::pow(rawProx, 0.72f);
 
             float dx = u.pos.x - state.pos.x;
             float dy = u.pos.y - state.pos.y;
@@ -5120,15 +5504,15 @@ private:
             // Alternate red/blue phase per unit so multiple nearby cops create rich red+blue lens bleed!
             float pUnit = ((i & 1) == 0) ? pulse : (1.0f - pulse);
             bool isRed  = (pUnit >= 0.5f);
-            float flashInt = 0.45f + 0.55f * std::fabs(pUnit * 2.0f - 1.0f);
+            float flashInt = 0.55f + 0.45f * std::fabs(pUnit * 2.0f - 1.0f);
 
-            // Subtle, cinematic light-source intensity
+            // Compact, directional siren light-source bloom anchored cleanly to screen edges
             float strength = prox * flashInt;
-            float outerR   = (175.0f + 95.0f * prox) * S;
-            float coreR    = outerR * 0.48f;
+            float outerR   = (120.0f + 65.0f * prox) * S;
+            float coreR    = outerR * 0.44f;
 
-            uint8_t aOuter = static_cast<uint8_t>(std::min(92.0f,  78.0f * strength));
-            uint8_t aCore  = static_cast<uint8_t>(std::min(125.0f, 96.0f * strength));
+            uint8_t aOuter = static_cast<uint8_t>(std::min(155.0f, 138.0f * strength));
+            uint8_t aCore  = static_cast<uint8_t>(std::min(205.0f, 178.0f * strength));
 
             D3DCOLOR outerGlow = isRed ? UI::RGBA(255, 42, 68, aOuter)  : UI::RGBA(48, 138, 255, aOuter);
             D3DCOLOR coreGlow  = isRed ? UI::RGBA(255, 118, 136, aCore) : UI::RGBA(136, 202, 255, aCore);
@@ -5157,12 +5541,16 @@ private:
                                      state.wantedLevel, !cfg.hardcoreNoCopBlips,
                                      wantedZoneCenterX, wantedZoneCenterY, GetWantedSearchRadius(),
                                      renderMapCops, elapsedSec);
-            // Subtle "3D" indicator pill at top-left of minimap
-            float bW = 26.0f * S, bH = 17.0f * S;
-            float bX = rx0 + 7.5f * S, bY = ry0 + 7.5f * S;
-            gfx.DrawRoundedRect(bX, bY, bW, bH, 4.0f * S, UI::RGBA(15, 18, 23, 210), 6);
-            gfx.DrawText("3D", bX + bW * 0.5f, bY + 1.5f * S, UI::FontStyle::CoolveticaBold, 11.5f * S,
-                         UI::RGBA(228, 178, 66, 245), UI::Align::Center, false);
+        }
+
+        // Subtle translucent white iFruit logo watermark in top-left corner of minimap (2D & 3D)
+        if (!cfg.iconsDir.empty()) {
+            const UI::CachedTexture* ifruitTex = gfx.LoadImagePNG(cfg.iconsDir + "\\ifruit_logo.png");
+            if (ifruitTex) {
+                float logoSz = 22.0f * S;
+                gfx.DrawImageFit(ifruitTex, rx0 + 9.0f * S, ry0 + 8.0f * S, logoSz, logoSz,
+                    UI::RGBA(255, 255, 255, 76), UI::Align::Left, false);
+            }
         }
 
         // Clean hairline frame adapting subtly to Day (white) vs Night (dark) minimap
