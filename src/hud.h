@@ -371,6 +371,7 @@ public:
     bool      personalVehPosValid  = false;
     GTA4::Vec3 personalVehPos      = { 0, 0, 0 };
     std::atomic<bool> deliverRequested{ false };
+    std::atomic<bool> poolCueRequested{ false };
     bool      deliverPending       = false;
     int       deliverFrames        = 0;
     float     personalPollAccum    = 0.25f;
@@ -556,6 +557,8 @@ public:
     std::atomic<uint64_t>            escSwallowUntilMs{ 0 };
     std::atomic<bool>                mapRefreshRequested{ false };
     std::atomic_flag                 mapDataLock = ATOMIC_FLAG_INIT;
+    std::atomic<uint64_t>            mapDataVersion{ 0 };
+    uint64_t                         renderMapVersion = 0;
     uint32_t                         mapScriptTicks   = 0;
     std::vector<WorldMap::MapMarker> renderMapMarkers;
     std::vector<WorldMap::GpsPoint2D> renderMapGps;
@@ -587,15 +590,21 @@ public:
     }
 
     void SnapshotWorldMapForRender() {
-        // Non-blocking try-lock: if Script Thread is mid-swap, reuse previous frame's snapshot (ZERO deadlock risk!)
-        if (mapDataLock.test_and_set(std::memory_order_acquire)) return;
-        renderMapMarkers = worldMapMarkers;
-        renderMapGps     = worldMapGps;
-        renderMapHasWp   = worldMapHasWp;
-        renderMapWpX     = worldMapWpX;
-        renderMapWpY     = worldMapWpY;
-        state.compassBlips = worldMapCompassBlips;
-        mapDataLock.clear(std::memory_order_release);
+        // Zero-copy fast path: only copy vectors when the Script Thread actually produced a new snapshot!
+        uint64_t curVer = mapDataVersion.load(std::memory_order_acquire);
+        if (curVer != renderMapVersion) {
+            // Non-blocking try-lock: if Script Thread is mid-swap, reuse previous frame's snapshot (ZERO deadlock risk!)
+            if (!mapDataLock.test_and_set(std::memory_order_acquire)) {
+                renderMapMarkers   = worldMapMarkers;
+                renderMapGps       = worldMapGps;
+                renderMapHasWp     = worldMapHasWp;
+                renderMapWpX       = worldMapWpX;
+                renderMapWpY       = worldMapWpY;
+                state.compassBlips = worldMapCompassBlips;
+                renderMapVersion   = curVer;
+                mapDataLock.clear(std::memory_order_release);
+            }
+        }
         for (auto& cb : state.compassBlips) {
             float dx = cb.worldX - state.pos.x;
             float dy = cb.worldY - state.pos.y;
@@ -836,6 +845,26 @@ public:
             case 75: outKind = WorldMap::MarkerKind::PayNSpray; return "PAY 'N' SPRAY";
             case 50: outKind = WorldMap::MarkerKind::Clothing;  return "CLOTHING SHOP";
             case 65: outKind = WorldMap::MarkerKind::Race;      return "STREET RACE";
+            case 24: outKind = WorldMap::MarkerKind::Internet;  return "TW@ INTERNET CAFE";
+            case 79:
+            case 91: outKind = WorldMap::MarkerKind::CarWash;   return "CAR WASH";
+            case 21: outKind = WorldMap::MarkerKind::Food;      return "BURGER SHOT";
+            case 57: outKind = WorldMap::MarkerKind::Food;      return "RESTAURANT";
+            case 47: outKind = WorldMap::MarkerKind::Bar;       return "BAR & PUB";
+            case 51: outKind = WorldMap::MarkerKind::Club;      return "NIGHTCLUB";
+            case 66: outKind = WorldMap::MarkerKind::Club;      return "STRIP CLUB";
+            case 70: outKind = WorldMap::MarkerKind::Club;      return "COMEDY CLUB";
+            case 71: outKind = WorldMap::MarkerKind::Club;      return "CABARET CLUB";
+            case 46: outKind = WorldMap::MarkerKind::Activity;  outLetter = '8'; return "POOL HALL";
+            case 49: outKind = WorldMap::MarkerKind::Activity;  outLetter = 'B'; return "BOWLING ALLEY";
+            case 52: outKind = WorldMap::MarkerKind::Activity;  outLetter = 'D'; return "DARTS";
+            case 56: outKind = WorldMap::MarkerKind::Transit;   outLetter = 'H'; return "HELI TOURS";
+            case 48: outKind = WorldMap::MarkerKind::Transit;   outLetter = 'B'; return "BOAT TOUR";
+            case 58: case 83: case 84: case 85: case 86: case 87: case 88: case 89: case 90:
+                     outKind = WorldMap::MarkerKind::Transit;   outLetter = 'S'; return "SUBWAY STATION";
+            case 60: outKind = WorldMap::MarkerKind::Service;   outLetter = 'P'; return "POLICE STATION";
+            case 61: outKind = WorldMap::MarkerKind::Service;   outLetter = 'F'; return "FIRE STATION";
+            case 62: outKind = WorldMap::MarkerKind::Service;   outLetter = '+'; return "HOSPITAL";
             case 0: case 1: case 2:
             case 3: case 4: case 5: outKind = WorldMap::MarkerKind::Mission; outLetter = '!'; return "ACTIVE OBJECTIVE";
             case 23: outKind = WorldMap::MarkerKind::Mission; outLetter = 'V'; return "VLAD GLEBOV";
@@ -889,6 +918,97 @@ public:
                 m.subtitle = "Illegal Street Circuit";
                 m.description = "Compete against Liberty City street racers in high-speed checkpoint runs.";
                 m.detailLabel = "PRIZE PURSE"; m.detailValue = "$500"; m.detailIsCash = true;
+                break;
+            case 24:
+                m.subtitle = "Internet & Email Terminal";
+                m.description = "Log onto a TW@ computer terminal to check emails, browse Liberty City sites, and arrange dates.";
+                m.detailLabel = "ACCESS FEE"; m.detailValue = "$1"; m.detailIsCash = true;
+                break;
+            case 79:
+            case 91:
+                m.subtitle = "Automated Auto Wash";
+                m.description = "Drive through the spinning brushes to wash away dirt, mud, and grime from your vehicle.";
+                m.detailLabel = "WASH COST"; m.detailValue = "$5"; m.detailIsCash = true;
+                break;
+            case 21:
+                m.subtitle = "Fast Food Restaurant";
+                m.description = "Grab a quick Bleeder burger and drink to restore Niko's health on the go.";
+                m.detailLabel = "SERVICES"; m.detailValue = "FOOD & HEALTH"; m.detailIsCash = false;
+                break;
+            case 57:
+                m.subtitle = "Diner & Eatery";
+                m.description = "Stop in for a hot meal to replenish your health or meet up with friends.";
+                m.detailLabel = "SERVICES"; m.detailValue = "FOOD & HEALTH"; m.detailIsCash = false;
+                break;
+            case 47:
+                m.subtitle = "Drinks & Nightlife";
+                m.description = "Grab drinks with friends around Liberty City—just watch your driving afterward.";
+                m.detailLabel = "ACTIVITY"; m.detailValue = "DRINKING"; m.detailIsCash = false;
+                break;
+            case 51:
+                m.subtitle = "Liberty City Nightlife";
+                m.description = "Step inside for music, drinks, and late-night entertainment.";
+                m.detailLabel = "VENUE"; m.detailValue = "NIGHTCLUB"; m.detailIsCash = false;
+                break;
+            case 66:
+                m.subtitle = "Adult Entertainment";
+                m.description = "Visit the club for private dances, drinks, and friend hangouts.";
+                m.detailLabel = "VENUE"; m.detailValue = "STRIP CLUB"; m.detailIsCash = false;
+                break;
+            case 70:
+                m.subtitle = "Split Sides Comedy Club";
+                m.description = "Catch live stand-up comedy sets by Ricky Gervais, Katt Williams, and Frankie Boyle.";
+                m.detailLabel = "VENUE"; m.detailValue = "LIVE COMEDY"; m.detailIsCash = false;
+                break;
+            case 71:
+                m.subtitle = "Perestroika Cabaret";
+                m.description = "Watch live Russian cabaret, variety acts, and stage performances.";
+                m.detailLabel = "VENUE"; m.detailValue = "CABARET SHOW"; m.detailIsCash = false;
+                break;
+            case 46:
+                m.subtitle = "Billiards & 8-Ball";
+                m.description = "Challenge friends or local hustlers to a game of 8-ball pool.";
+                m.detailLabel = "ACTIVITY"; m.detailValue = "8-BALL POOL"; m.detailIsCash = false;
+                break;
+            case 49:
+                m.subtitle = "Memory Lanes Bowling";
+                m.description = "Hit the lanes solo or with friends for a full 10-frame bowling match.";
+                m.detailLabel = "ACTIVITY"; m.detailValue = "BOWLING"; m.detailIsCash = false;
+                break;
+            case 52:
+                m.subtitle = "Pub Darts Match";
+                m.description = "Test your aim in a classic 301 darts game against friends or locals.";
+                m.detailLabel = "ACTIVITY"; m.detailValue = "DARTS"; m.detailIsCash = false;
+                break;
+            case 56:
+                m.subtitle = "Higgins Helitours";
+                m.description = "Take a scenic helicopter sightseeing flight over Algonquin and Liberty City.";
+                m.detailLabel = "TOUR FARE"; m.detailValue = "$150"; m.detailIsCash = true;
+                break;
+            case 48:
+                m.subtitle = "Harbor & Waterfront";
+                m.description = "Head to the Liberty City docks for waterfront excursions and harbor views.";
+                m.detailLabel = "TRANSIT"; m.detailValue = "WATERFRONT"; m.detailIsCash = false;
+                break;
+            case 58: case 83: case 84: case 85: case 86: case 87: case 88: case 89: case 90:
+                m.subtitle = "Liberty City Transit";
+                m.description = "Board the elevated or underground LTA train network to cross the city fast.";
+                m.detailLabel = "TRANSIT"; m.detailValue = "SUBWAY LINE"; m.detailIsCash = false;
+                break;
+            case 60:
+                m.subtitle = "LCPD Precinct";
+                m.description = "Local Liberty City Police Department station house.";
+                m.detailLabel = "SERVICE"; m.detailValue = "LCPD"; m.detailIsCash = false;
+                break;
+            case 61:
+                m.subtitle = "FDLC Station";
+                m.description = "Fire Department of Liberty City engine house.";
+                m.detailLabel = "SERVICE"; m.detailValue = "FDLC"; m.detailIsCash = false;
+                break;
+            case 62:
+                m.subtitle = "Medical Center";
+                m.description = "Emergency care facility where Niko is treated after being wasted.";
+                m.detailLabel = "SERVICE"; m.detailValue = "MEDICAL"; m.detailIsCash = false;
                 break;
             case 0: case 1: case 2:
             case 3: case 4: case 5: {
@@ -1051,6 +1171,7 @@ public:
                 23, 25, 26, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
                 53, 55, 65, 69, 74, 76, 78, 80, 92,
                 29, 59, 75, 50,
+                21, 24, 46, 47, 48, 49, 51, 52, 56, 57, 66, 70, 71, 79, 91,
                 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 118, 119
             };
             for (int sp : kMapSprites) {
@@ -1061,7 +1182,7 @@ public:
 
                 int32_t blip = natives.Invoke<int32_t>(natives.getFirstBlipInfoId, sp);
                 int guard = 0;
-                while (blip != 0 && guard++ < 16) {
+                while (blip != 0 && guard++ < 24) {
                     bool isOwnCustomBlip = (blip == personalVehBlip);
                     if (!isOwnCustomBlip && gasBlipsCreated) {
                         for (int g = 0; g < 12; ++g) {
@@ -1102,7 +1223,12 @@ public:
                                     PopulateWorldMapMarkerCard(sp, m);
                                     tmpMarkers.push_back(m);
                                 }
-                                if (isMission || nearWp || dist < 450.0f) {
+                                bool isAmbientPoi = (sp == 21 || sp == 24 || sp == 46 || sp == 47 || sp == 48 || sp == 49 ||
+                                                     sp == 51 || sp == 52 || sp == 56 || sp == 57 || sp == 58 || sp == 60 ||
+                                                     sp == 61 || sp == 62 || sp == 66 || sp == 70 || sp == 71 || sp == 79 ||
+                                                     (sp >= 83 && sp <= 91));
+                                float compassRange = isAmbientPoi ? 180.0f : 450.0f;
+                                if (isMission || nearWp || dist < compassRange) {
                                     CompassBlip cb{};
                                     cb.bearingDeg = NormalizeDeg(std::atan2(dx, dy) * (180.0f / UI::kPi));
                                     cb.dist       = dist;
@@ -1222,6 +1348,48 @@ public:
             }
         }
 
+        // 3b) Hidden Enterable Interiors & GTA IV Cut-Content Landmarks (toggleable in Settings)
+        if (cfg.showCutLandmarks) {
+            struct CutLandmark {
+                float x, y, z;
+                const char* title;
+                const char* sub;
+                const char* desc;
+                const char* detVal;
+            };
+            static const CutLandmark kCutLandmarks[] = {
+                {  -607.6f,  -756.5f, 62.0f, "HEART OF LIBERTY CITY",   "Hidden Interior  -  Happiness Island",
+                  "Climb to the Statue of Happiness terrace and walk through the 'No Hidden Content This Way' door.", "SECRET INTERIOR" },
+                {   518.0f,  -385.0f, 12.0f, "ABANDONED COLONY HOSPITAL","Hidden Interior  -  South Colony Island",
+                  "Open-air abandoned hospital ruins at the southern tip of Colony Island—walk straight through the ground archways.", "ENTERABLE RUINS" },
+                {  -130.0f,   755.0f, 16.0f, "THE LIBERTONIAN MUSEUM",  "Hidden Interior  -  Middle Park East",
+                  "Fully modeled dinosaur & art museum interior (enterable via open side doors / mission state).", "ENTERABLE INTERIOR" },
+                {    25.0f,  -445.0f, 15.0f, "BANK OF LIBERTY",         "Hidden Interior  -  Chinatown",
+                  "Flagship bank lobby & vault corridors on Columbus Ave & Calcium St (open in freeroam / Three Leaf Clover).", "ENTERABLE INTERIOR" },
+                { -1090.0f,  1796.0f, 28.0f, "ABANDONED ALDERNEY CASINO","Cut-Content Interior  -  Westdyke",
+                  "Massive dilapidated boardwalk casino interior with skylight roof and multi-level catwalks.", "ENTERABLE RUINS" },
+                { -1535.0f,   134.0f, 12.0f, "SPRUNK FACTORY RUINS",    "Hidden Interior  -  Alderney",
+                  "Abandoned industrial Sprunk bottling plant with an enterable multi-floor factory floor.", "ENTERABLE FACTORY" },
+                {  -642.0f,   265.0f,  5.0f, "LIBERTY FERRY TERMINAL",  "Cut Transit Feature  -  Westminster",
+                  "Remnant of GTA IV's scrapped public ferry system that once connected Algonquin, Alderney, and Broker.", "CUT CONTENT SITE" },
+                {  1227.0f,   187.0f, 33.0f, "SCHOTTLER MEDICAL CENTER","Enterable Hospital  -  Broker",
+                  "One of Liberty City's fully enterable hospital interiors with waiting rooms, hallways, and Sprunk machines.", "ENTERABLE INTERIOR" }
+            };
+            for (const auto& lm : kCutLandmarks) {
+                WorldMap::MapMarker m{};
+                m.x = lm.x; m.y = lm.y; m.z = lm.z;
+                m.kind  = WorldMap::MarkerKind::Landmark;
+                m.color = UI::RGBA(244, 214, 118, 255);
+                m.label = lm.title;
+                m.subtitle = lm.sub;
+                m.description = lm.desc;
+                m.detailLabel = "DISCOVERY";
+                m.detailValue = lm.detVal;
+                m.detailIsCash = false;
+                tmpMarkers.push_back(m);
+            }
+        }
+
         // 4) Read live GTA IV GPS route polyline (slot 1 = Waypoint, slot 0 = Mission)
         std::vector<GTA4::Vec3> nodes;
         std::vector<uint8_t> nodeInfo;
@@ -1241,6 +1409,7 @@ public:
             worldMapHasWp = tmpHasWp;
             worldMapWpX   = tmpWpX;
             worldMapWpY   = tmpWpY;
+            mapDataVersion.fetch_add(1, std::memory_order_release);
             mapDataLock.clear(std::memory_order_release);
         }
     }
@@ -2315,6 +2484,27 @@ public:
             case 75: outTag = "S";  outBg = UI::RGBA(88, 172, 248, 225);  outFg = UI::RGBA(14, 18, 26, 255); outMission = false; return true;
             case 50: outTag = "C";  outBg = UI::RGBA(175, 145, 245, 220); outFg = UI::RGBA(16, 18, 24, 255); outMission = false; return true;
             case 65: outTag = "R";  outBg = UI::RGBA(245, 210, 75, 235);  outFg = UI::RGBA(16, 18, 24, 255); outMission = true;  return true;
+            case 24: outTag = "@";  outBg = UI::RGBA(86, 208, 232, 230);  outFg = UI::RGBA(14, 18, 24, 255); outMission = false; return true;
+            case 79:
+            case 91: outTag = "W";  outBg = UI::RGBA(96, 212, 244, 230);  outFg = UI::RGBA(14, 18, 24, 255); outMission = false; return true;
+            case 21:
+            case 57: outTag = "F";  outBg = UI::RGBA(252, 152, 92, 230);  outFg = UI::RGBA(16, 18, 24, 255); outMission = false; return true;
+            case 47: outTag = "B";  outBg = UI::RGBA(242, 128, 168, 230); outFg = UI::RGBA(16, 18, 24, 255); outMission = false; return true;
+            case 51:
+            case 66:
+            case 70:
+            case 71: outTag = "C";  outBg = UI::RGBA(212, 128, 248, 230); outFg = UI::RGBA(16, 18, 24, 255); outMission = false; return true;
+            case 46: outTag = "8";  outBg = UI::RGBA(116, 226, 186, 230); outFg = UI::RGBA(14, 18, 24, 255); outMission = false; return true;
+            case 49: outTag = "B";  outBg = UI::RGBA(116, 226, 186, 230); outFg = UI::RGBA(14, 18, 24, 255); outMission = false; return true;
+            case 52: outTag = "D";  outBg = UI::RGBA(116, 226, 186, 230); outFg = UI::RGBA(14, 18, 24, 255); outMission = false; return true;
+            case 48:
+            case 56:
+            case 58:
+            case 83: case 84: case 85: case 86: case 87: case 88: case 89: case 90:
+                     outTag = "T";  outBg = UI::RGBA(154, 194, 242, 230); outFg = UI::RGBA(14, 18, 24, 255); outMission = false; return true;
+            case 60:
+            case 61:
+            case 62: outTag = "+";  outBg = UI::RGBA(246, 118, 122, 230); outFg = UI::RGBA(16, 18, 24, 255); outMission = false; return true;
             case 118: outTag = "T"; outBg = UI::RGBA(245, 248, 255, 245); outFg = UI::RGBA(16, 18, 24, 255); outMission = true; return true;
             case 119: outTag = "C"; outBg = UI::RGBA(245, 248, 255, 245); outFg = UI::RGBA(16, 18, 24, 255); outMission = true; return true;
             default:
@@ -3420,8 +3610,8 @@ public:
             policeUnitCount         = uCount;
         }
         if (mapRefreshRequested.exchange(false, std::memory_order_relaxed) ||
-            ((worldMap.isOpen || Is3DMinimapActive()) && (mapScriptTicks % 45u) == 0u) ||
-            (cfg.showCompass && (mapScriptTicks % 60u) == 0u)) {
+            (worldMap.isOpen && (mapScriptTicks % 75u) == 0u) ||
+            ((Is3DMinimapActive() || cfg.showCompass) && (mapScriptTicks % 120u) == 0u)) {
             RefreshWorldMapDataUnsafe();
         }
 
@@ -3531,7 +3721,15 @@ public:
             }
         }
 
-        // 3) Crash-proof Main-Thread Personal Vehicle Delivery (instant teleport if alive, or safe async spawn!)
+        // 3) Crash-proof Main-Thread Cut Weapon Equip + Personal Vehicle Delivery
+        if (poolCueRequested.exchange(false, std::memory_order_relaxed)) {
+            if (state.playerPed != 0 && natives.giveWeaponToChar) {
+                natives.InvokeVoid(natives.giveWeaponToChar, state.playerPed, 2u, 1, 1);
+            }
+            if (state.playerPed != 0 && natives.setCurrentCharWeapon) {
+                natives.InvokeVoid(natives.setCurrentCharWeapon, state.playerPed, 2u, 1);
+            }
+        }
         if (deliverRequested.exchange(false, std::memory_order_relaxed)) {
             if (personalVehModel != 0 && !state.inVehicle) {
                 float rad = state.charHeadingDeg * (UI::kPi / 180.0f);
@@ -3779,6 +3977,28 @@ public:
                 ShowToast(lastVehTrunkOpen ? "TRUNK OPENED" : "TRUNK CLOSED", UI::RGBA(220, 228, 240, 255), 2.2f);
                 break;
             }
+            case 6: { // RESTORED CUT WEAPON: POOL CUE (WeaponInfo.xml ID 2, cut from freeroam shops!)
+                bool hasCue = (state.weaponId == 2) ||
+                              (natives.hasCharGotWeapon && natives.Invoke<uint32_t>(natives.hasCharGotWeapon, ped, 2u) != 0);
+                if (!hasCue) {
+                    if (state.cash < 25) { ShowToast("NEED $25 FOR POOL CUE", UI::RGBA(255, 110, 122, 255), 2.5f); break; }
+                    if (natives.addScore) natives.InvokeVoid(natives.addScore, playerId, -25);
+                    ShowToast("EQUIPPED CUT WEAPON: POOL CUE ($25)", UI::RGBA(118, 232, 192, 255), 3.0f);
+                } else {
+                    ShowToast("EQUIPPED POOL CUE", UI::RGBA(118, 232, 192, 255), 2.2f);
+                }
+                poolCueRequested.store(true, std::memory_order_relaxed);
+                break;
+            }
+            case 7: { // RESTORED BETA FEATURE: LCPD 1-STAR TRAFFIC CITATION / FINE ($100)
+                if (state.wantedLevel == 0) { ShowToast("NO ACTIVE LCPD CITATION", UI::RGBA(200, 210, 224, 255), 2.2f); break; }
+                if (state.wantedLevel > 1)  { ShowToast("LCPD REFUSES TICKET ABOVE 1 STAR", UI::RGBA(255, 110, 122, 255), 2.8f); break; }
+                if (state.cash < 100)       { ShowToast("NEED $100 TO PAY LCPD TICKET", UI::RGBA(255, 110, 122, 255), 2.5f); break; }
+                if (natives.addScore) natives.InvokeVoid(natives.addScore, playerId, -100);
+                pendingWantedLevel.store(0, std::memory_order_relaxed);
+                ShowToast("LCPD 1-STAR TICKET PAID (-$100)", UI::RGBA(110, 188, 252, 255), 3.2f);
+                break;
+            }
         }
     }
 
@@ -3849,7 +4069,7 @@ public:
                 wheelCursorY = std::max(-120.0f, std::min(120.0f, wheelCursorY + static_cast<float>(dy) * 1.15f));
                 float dist = std::sqrt(wheelCursorX * wheelCursorX + wheelCursorY * wheelCursorY);
                 if (dist > 18.0f) {
-                    int nSlots = (wheelTab == 1) ? 6 : 8;
+                    int nSlots = 8;
                     float step = 360.0f / static_cast<float>(nSlots);
                     float deg = std::atan2(wheelCursorX, -wheelCursorY) * (180.0f / UI::kPi);
                     deg = NormalizeDeg(deg + step * 0.5f);
@@ -3890,12 +4110,11 @@ public:
             bool qeFlip = (qNow && !qWasDown) || (eNow && !eWasDown);
             if (qeFlip || (spcNow && !tabFlipKeyDown)) {
                 wheelTab = (wheelTab == 0) ? 1 : 0;
-                if (wheelTab == 1 && wheelHoverSlot >= 6) wheelHoverSlot = 0;
             }
             qWasDown       = qNow;
             eWasDown       = eNow;
             tabFlipKeyDown = spcNow;
-            int maxK = (wheelTab == 1) ? 6 : 8;
+            int maxK = 8;
             for (int k = 0; k < maxK; ++k) {
                 if ((GetAsyncKeyState('1' + k) & 0x8000) != 0) wheelHoverSlot = k;
             }
@@ -6203,16 +6422,18 @@ private:
             else                          std::snprintf(traumaSub, sizeof(traumaSub), "$120  FULL HP");
             std::snprintf(callSub, sizeof(callSub), "%s", personalVehModel != 0 ? (personalVehName.empty() ? "SAVED" : personalVehName.c_str()) : "NONE SAVED");
 
-            ItemCard cards[6] = {
+            ItemCard cards[8] = {
                 { "ZOMBIX",       zombixSub,  "Quick Healing (Diminishes if Spammed)", UI::RGBA(112, 212, 146, 255) },
                 { "TRAUMA KIT",   traumaSub,  "Full Health Restore (45s Cooldown)",    wth.accent },
                 { "SAVE CAR",     "OWNERSHIP","Claim Current/Last Car as Yours",       wth.accent },
                 { "CALL CAR",     callSub,    "Deliver Your Personal Car Nearby",      UI::RGBA(120, 206, 238, 255) },
                 { "ENGINE",       lastVehEngineOff ? "OFF" : "ON", "Toggle Vehicle Engine", wth.accent },
-                { "TRUNK",        lastVehTrunkOpen ? "OPEN" : "CLOSED", "Open or Close Car Trunk", UI::RGBA(212, 218, 226, 255) }
+                { "TRUNK",        lastVehTrunkOpen ? "OPEN" : "CLOSED", "Open or Close Car Trunk", UI::RGBA(212, 218, 226, 255) },
+                { "POOL CUE",     "$25  CUT WEP", "Restored Cut Freeroam Melee Weapon (WeaponInfo.xml)", UI::RGBA(118, 232, 192, 255) },
+                { "PAY FINE",     state.wantedLevel == 1 ? "$100  1-STAR" : "1-STAR ONLY", "Restored Beta LCPD Traffic Citation (Clears 1 Star)", UI::RGBA(110, 188, 252, 255) }
             };
 
-            const int nItems = 6;
+            const int nItems = 8;
             int safeHover = std::max(0, std::min(wheelHoverSlot, nItems - 1));
             for (int i = 0; i < nItems; ++i) {
                 float rad = (-90.0f + i * (360.0f / static_cast<float>(nItems))) * (UI::kPi / 180.0f);
@@ -6238,7 +6459,9 @@ private:
                 if (i == 0 || i == 1)      gfx.DrawHeartIcon(sx, icy, isz, ic);
                 else if (i == 2 || i == 3) gfx.DrawCarBodyIcon(sx, icy, isz * 1.1f, ic);
                 else if (i == 4)           gfx.DrawEngineIcon(sx, icy, isz, ic);
-                else                       gfx.DrawPinIcon(sx, icy, isz, ic);
+                else if (i == 5)           gfx.DrawPinIcon(sx, icy, isz, ic);
+                else if (i == 6)           gfx.DrawFlagIcon(sx, icy, isz, ic);
+                else                       gfx.DrawShieldIcon(sx, icy, isz, ic);
 
                 gfx.DrawText(cards[i].title, sx, y0 + 49.0f * S, UI::FontStyle::BebasCaps, 19.5f * S,
                     kWhite, UI::Align::Center, false);

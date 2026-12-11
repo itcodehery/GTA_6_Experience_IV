@@ -65,10 +65,11 @@ enum class MarkerCategory : int {
     All        = 0,
     Missions   = 1,
     Fuel       = 2,
-    Vehicles   = 3, // Personal Car + Pay 'n' Spray
+    Vehicles   = 3, // Personal Car + Pay 'n' Spray + Car Wash
     Weapons    = 4, // Gun Shops
     Safehouses = 5, // Safehouses, Clothing, Races
-    Count      = 6
+    Activities = 6, // Internet, Food, Bars, Clubs, Bowling/Pool/Darts, Transit, Services
+    Count      = 7
 };
 
 enum class MarkerKind : int {
@@ -80,7 +81,16 @@ enum class MarkerKind : int {
     Safehouse   = 5,
     Clothing    = 6,
     Race        = 7,
-    Other       = 8
+    Internet    = 8,
+    CarWash     = 9,
+    Food        = 10,
+    Bar         = 11,
+    Club        = 12,
+    Activity    = 13,
+    Transit     = 14,
+    Service     = 15,
+    Landmark    = 16,
+    Other       = 17
 };
 
 struct MapMarker {
@@ -372,10 +382,84 @@ public:
         if (cat == MarkerCategory::All) return true;
         if (cat == MarkerCategory::Missions)   return k == MarkerKind::Mission;
         if (cat == MarkerCategory::Fuel)       return k == MarkerKind::GasStation;
-        if (cat == MarkerCategory::Vehicles)   return k == MarkerKind::PersonalCar || k == MarkerKind::PayNSpray;
+        if (cat == MarkerCategory::Vehicles)   return k == MarkerKind::PersonalCar || k == MarkerKind::PayNSpray || k == MarkerKind::CarWash;
         if (cat == MarkerCategory::Weapons)    return k == MarkerKind::GunShop;
         if (cat == MarkerCategory::Safehouses) return k == MarkerKind::Safehouse || k == MarkerKind::Clothing || k == MarkerKind::Race;
+        if (cat == MarkerCategory::Activities) return k == MarkerKind::Internet || k == MarkerKind::Food || k == MarkerKind::Bar ||
+                                                      k == MarkerKind::Club || k == MarkerKind::Activity || k == MarkerKind::Transit ||
+                                                      k == MarkerKind::Service || k == MarkerKind::Landmark;
         return true;
+    }
+
+    static D3DCOLOR GetMarkerBadgeColor(MarkerKind kind, char letter) {
+        switch (kind) {
+            case MarkerKind::Mission:     return (letter == '!') ? UI::RGBA(252, 206, 44, 255) : UI::RGBA(244, 246, 250, 255);
+            case MarkerKind::GunShop:     return UI::RGBA(246, 122, 178, 255); // Coral-Pink
+            case MarkerKind::GasStation:  return UI::RGBA(248, 188, 56, 255);  // Warm Amber-Gold
+            case MarkerKind::Safehouse:   return UI::RGBA(118, 224, 152, 255); // Mint-Green
+            case MarkerKind::PayNSpray:   return UI::RGBA(110, 188, 252, 255); // Sky-Blue
+            case MarkerKind::PersonalCar: return UI::RGBA(92, 228, 246, 255);  // Electric Cyan
+            case MarkerKind::Clothing:    return UI::RGBA(212, 204, 252, 255); // Soft Lavender
+            case MarkerKind::Race:        return UI::RGBA(252, 152, 76, 255);  // Vivid Tangerine
+            case MarkerKind::Internet:    return UI::RGBA(86, 214, 236, 255);  // Bright Aqua-Teal (TW@)
+            case MarkerKind::CarWash:     return UI::RGBA(126, 214, 252, 255); // Ice-Blue Car Wash
+            case MarkerKind::Food:        return UI::RGBA(252, 158, 96, 255);  // Warm Coral-Orange Food
+            case MarkerKind::Bar:         return UI::RGBA(244, 134, 172, 255); // Rose-Pink Bar
+            case MarkerKind::Club:        return UI::RGBA(216, 136, 252, 255); // Neon Orchid Club/Cabaret/Comedy
+            case MarkerKind::Activity:    return UI::RGBA(118, 232, 192, 255); // Seafoam Activities (Bowling/Pool/Darts)
+            case MarkerKind::Transit:     return UI::RGBA(162, 198, 246, 255); // Steel-Blue Transit/Heli/Subway
+            case MarkerKind::Service:     return UI::RGBA(248, 124, 128, 255); // Crisp Coral-Red Hospital/Emergency
+            case MarkerKind::Landmark:    return UI::RGBA(244, 214, 118, 255); // Champagne-Gold Hidden Interior / Cut Landmark
+            default:                      return UI::RGBA(226, 232, 240, 255);
+        }
+    }
+
+    static void DrawMarkerGlyph(UI::Renderer& gfx, const MapMarker& m, float cx, float cy, float size,
+                                D3DCOLOR iconCol, D3DCOLOR bgCol, float textSize) {
+        textSize = std::max(10.0f, std::round(textSize)); // Quantize so textCache never churns during smooth zoom/expand!
+        if (m.kind == MarkerKind::GasStation)       gfx.DrawFuelPumpIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::PersonalCar) gfx.DrawCarBodyIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::GunShop)     gfx.DrawPistolIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::Safehouse)   gfx.DrawHomeIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::PayNSpray)   gfx.DrawSprayWrenchIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::Clothing)    gfx.DrawShirtIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::Race)        gfx.DrawFlagIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::CarWash)     gfx.DrawCarWashIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::Food)        gfx.DrawFoodIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::Bar)         gfx.DrawDrinkIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::Club)        gfx.DrawClubIcon(cx, cy, size, iconCol);
+        else if (m.kind == MarkerKind::Internet) {
+            gfx.DrawText("@", cx, cy - textSize * 0.56f, UI::FontStyle::CoolveticaBold, textSize, iconCol, UI::Align::Center, false);
+        }
+        else if (m.kind == MarkerKind::Activity) {
+            if (m.letter == 'B')      gfx.DrawBowlingIcon(cx, cy, size, iconCol, bgCol);
+            else if (m.letter == 'D') gfx.DrawDartsIcon(cx, cy, size, iconCol, bgCol);
+            else {
+                // 8-Ball Pool icon
+                gfx.DrawCircle(cx, cy, size * 0.39f, iconCol, 16);
+                gfx.DrawText("8", cx, cy - textSize * 0.48f, UI::FontStyle::CoolveticaBold, textSize * 0.82f, bgCol, UI::Align::Center, false);
+            }
+        }
+        else if (m.kind == MarkerKind::Transit) {
+            if (m.letter == 'H') gfx.DrawHeliIcon(cx, cy, size, iconCol, 0.4f);
+            else                 gfx.DrawTransitIcon(cx, cy, size, iconCol, bgCol);
+        }
+        else if (m.kind == MarkerKind::Service) {
+            if (m.letter == '+') gfx.DrawCrossIcon(cx, cy, size, iconCol);
+            else {
+                char txt[2] = { m.letter ? m.letter : 'S', 0 };
+                gfx.DrawText(txt, cx, cy - textSize * 0.55f, UI::FontStyle::CoolveticaBold, textSize, iconCol, UI::Align::Center, false);
+            }
+        }
+        else if (m.kind == MarkerKind::Landmark) {
+            gfx.DrawStar(cx, cy, size * 0.44f, size * 0.19f, iconCol, iconCol, true);
+        }
+        else if (m.letter != 0) {
+            char txt[2] = { m.letter, 0 };
+            gfx.DrawText(txt, cx, cy - textSize * 0.55f, UI::FontStyle::CoolveticaBold, textSize, iconCol, UI::Align::Center, false);
+        } else {
+            gfx.DrawCircle(cx, cy, size * 0.28f, iconCol, 12);
+        }
     }
 
     // Safe chunked DrawPrimitiveUP helper (NEVER exceeds D3D9 MaxPrimitiveCount = 65535!)
@@ -1319,7 +1403,7 @@ public:
                 gfx.DrawText("TAB  ->  MAP", sw - 24.0f * s, 20.0f * s,
                              UI::FontStyle::CoolveticaBold, 14.5f * s, kGta4Gold, UI::Align::Right, false);
             } else {
-                static const char* kCatNames[6] = { "ALL MARKERS", "MISSIONS", "GAS STATIONS", "VEHICLES & REPAIR", "GUN SHOPS", "SAFEHOUSES & SHOPS" };
+                static const char* kCatNames[7] = { "ALL MARKERS", "MISSIONS", "GAS STATIONS", "VEHICLES & REPAIR", "GUN SHOPS", "SAFEHOUSES & SHOPS", "LEISURE & SERVICES" };
                 gfx.DrawText(std::string(kCatNames[static_cast<int>(activeCategory)]) + "   •   TAB SETTINGS", sw - 24.0f * s, 20.0f * s,
                              UI::FontStyle::CoolveticaBold, 14.5f * s, kGta4Muted, UI::Align::Right, false);
             }
@@ -1436,35 +1520,7 @@ public:
         auto getMarkerStyle = [&](MarkerKind kind, char letter, bool isHov, D3DCOLOR& bgCol, D3DCOLOR& iconCol, D3DCOLOR& rimCol) {
             iconCol = UI::RGBA(14, 16, 20, 255); // Always crisp black glyph on solid colored badge!
             rimCol  = isHov ? kGta4White : UI::RGBA(12, 16, 22, 230);
-            switch (kind) {
-                case MarkerKind::Mission:
-                    bgCol = (letter == '!') ? UI::RGBA(252, 206, 44, 255) : UI::RGBA(244, 246, 250, 255);
-                    break;
-                case MarkerKind::GunShop:
-                    bgCol = UI::RGBA(246, 122, 178, 255); // GTA 6 Coral-Pink Gun Shop badge
-                    break;
-                case MarkerKind::GasStation:
-                    bgCol = UI::RGBA(248, 188, 56, 255);  // Warm Amber-Gold Fuel badge
-                    break;
-                case MarkerKind::Safehouse:
-                    bgCol = UI::RGBA(118, 224, 152, 255); // Fresh Mint-Green Safehouse badge
-                    break;
-                case MarkerKind::PayNSpray:
-                    bgCol = UI::RGBA(110, 188, 252, 255); // Bright Sky-Blue Pay 'n' Spray badge
-                    break;
-                case MarkerKind::PersonalCar:
-                    bgCol = UI::RGBA(92, 228, 246, 255);  // Electric Cyan Personal Car badge
-                    break;
-                case MarkerKind::Clothing:
-                    bgCol = UI::RGBA(212, 204, 252, 255); // Soft Lavender Clothing badge
-                    break;
-                case MarkerKind::Race:
-                    bgCol = UI::RGBA(252, 152, 76, 255);  // Vivid Tangerine Street Race badge
-                    break;
-                default:
-                    bgCol = UI::RGBA(226, 232, 240, 255);
-                    break;
-            }
+            bgCol   = GetMarkerBadgeColor(kind, letter);
         };
 
         for (size_t i = 0; i < markers.size(); ++i) {
@@ -1491,19 +1547,7 @@ public:
             gfx.DrawRoundedRect(sx - pinR, sy2 - pinR, pinR * 2.0f, pinR * 2.0f, 4.2f * s, bgCol, 8);
 
             float icoSz = pinR * 1.25f;
-            if (m.kind == MarkerKind::GasStation)       gfx.DrawFuelPumpIcon(sx, sy2, icoSz, iconCol);
-            else if (m.kind == MarkerKind::PersonalCar) gfx.DrawCarBodyIcon(sx, sy2, icoSz, iconCol);
-            else if (m.kind == MarkerKind::GunShop)     gfx.DrawPistolIcon(sx, sy2, icoSz, iconCol);
-            else if (m.kind == MarkerKind::Safehouse)   gfx.DrawHomeIcon(sx, sy2, icoSz, iconCol);
-            else if (m.kind == MarkerKind::PayNSpray)   gfx.DrawSprayWrenchIcon(sx, sy2, icoSz, iconCol);
-            else if (m.kind == MarkerKind::Clothing)    gfx.DrawShirtIcon(sx, sy2, icoSz, iconCol);
-            else if (m.kind == MarkerKind::Race)        gfx.DrawFlagIcon(sx, sy2, icoSz, iconCol);
-            else if (m.letter != 0) {
-                char txt[2] = { m.letter, 0 };
-                gfx.DrawText(txt, sx, sy2 - 8.5f * s, UI::FontStyle::CoolveticaBold, 15.0f * s, iconCol, UI::Align::Center, false);
-            } else {
-                gfx.DrawCircle(sx, sy2, pinR * 0.35f, iconCol, 12);
-            }
+            DrawMarkerGlyph(gfx, m, sx, sy2, icoSz, iconCol, bgCol, 15.0f * s);
         }
 
         // 4) Active Waypoint Pin (GTA IV Gold/Amber Pin!)
@@ -1603,17 +1647,7 @@ public:
             float icx = cx + padX + badgeSz * 0.5f;
             float icy = curY + badgeSz * 0.5f;
             float isz = badgeSz * 0.64f;
-            if (m.kind == MarkerKind::GasStation)       gfx.DrawFuelPumpIcon(icx, icy, isz, badgeFg);
-            else if (m.kind == MarkerKind::PersonalCar) gfx.DrawCarBodyIcon(icx, icy, isz, badgeFg);
-            else if (m.kind == MarkerKind::GunShop)     gfx.DrawPistolIcon(icx, icy, isz, badgeFg);
-            else if (m.kind == MarkerKind::Safehouse)   gfx.DrawHomeIcon(icx, icy, isz, badgeFg);
-            else if (m.kind == MarkerKind::PayNSpray)   gfx.DrawSprayWrenchIcon(icx, icy, isz, badgeFg);
-            else if (m.kind == MarkerKind::Clothing)    gfx.DrawShirtIcon(icx, icy, isz, badgeFg);
-            else if (m.kind == MarkerKind::Race)        gfx.DrawFlagIcon(icx, icy, isz, badgeFg);
-            else if (m.letter != 0) {
-                char txt[2] = { m.letter, 0 };
-                gfx.DrawText(txt, icx, icy - 9.0f * s, UI::FontStyle::CoolveticaBold, 17.5f * s, badgeFg, UI::Align::Center, false);
-            }
+            DrawMarkerGlyph(gfx, m, icx, icy, isz, badgeFg, badgeBg, 17.5f * s);
 
             gfx.DrawText(m.label, cx + padX + badgeSz + 11.0f * s, curY + 3.0f * s, UI::FontStyle::BebasCaps, 24.0f * s,
                          kGta4White, UI::Align::Left, false);
@@ -1694,6 +1728,7 @@ public:
                 else if (i == 3) gfx.DrawCarBodyIcon(cx, cy, sz, icoCol);
                 else if (i == 4) gfx.DrawPistolIcon(cx, cy, sz, icoCol);
                 else if (i == 5) gfx.DrawHomeIcon(cx, cy, sz, icoCol);
+                else if (i == 6) gfx.DrawFoodIcon(cx, cy, sz, icoCol);
             }
         }
 
@@ -1892,6 +1927,7 @@ public:
             const float miniR = (isExpanded ? 10.8f : 9.8f) * rtScale;
             const float cullR = (isExpanded || zoomOutEase > 0.2f) ? 720.0f : 480.0f;
             for (const auto& m : markers) {
+                if (m.kind == MarkerKind::Landmark) continue; // Keep cut-content landmarks on full-screen 3D World Map only
                 bool isActiveObj = (m.kind == MarkerKind::Mission && m.letter == '!');
                 float sx = 0.0f, sy2 = 0.0f;
                 bool clamped = false;
@@ -1915,31 +1951,13 @@ public:
                 if (sx < -28.0f || sx > rwF + 28.0f || sy2 < -28.0f || sy2 > rhF + 28.0f) continue;
 
                 // GTA 6 style solid colored badges with crisp BLACK icons on 3D minimap!
-                D3DCOLOR bg = UI::RGBA(226, 232, 240, 255);
+                D3DCOLOR bg = GetMarkerBadgeColor(m.kind, m.letter);
                 D3DCOLOR fg = UI::RGBA(14, 16, 20, 255);
-                if (m.kind == MarkerKind::Mission)          bg = UI::RGBA(244, 246, 250, 255);
-                else if (m.kind == MarkerKind::GunShop)     bg = UI::RGBA(246, 122, 178, 255);
-                else if (m.kind == MarkerKind::GasStation)  bg = UI::RGBA(248, 188, 56, 255);
-                else if (m.kind == MarkerKind::PersonalCar) bg = UI::RGBA(92, 228, 246, 255);
-                else if (m.kind == MarkerKind::Safehouse)   bg = UI::RGBA(118, 224, 152, 255);
-                else if (m.kind == MarkerKind::PayNSpray)   bg = UI::RGBA(110, 188, 252, 255);
-                else if (m.kind == MarkerKind::Clothing)    bg = UI::RGBA(212, 204, 252, 255);
-                else if (m.kind == MarkerKind::Race)        bg = UI::RGBA(252, 152, 76, 255);
 
                 gfx.DrawCircle(sx, sy2, miniR + 2.0f, UI::RGBA(0, 0, 0, 210), 16);
                 gfx.DrawCircle(sx, sy2, miniR, bg, 16);
                 float isz = miniR * 1.38f;
-                if (m.kind == MarkerKind::GasStation)       gfx.DrawFuelPumpIcon(sx, sy2, isz, fg);
-                else if (m.kind == MarkerKind::PersonalCar) gfx.DrawCarBodyIcon(sx, sy2, isz, fg);
-                else if (m.kind == MarkerKind::GunShop)     gfx.DrawPistolIcon(sx, sy2, isz, fg);
-                else if (m.kind == MarkerKind::Safehouse)   gfx.DrawHomeIcon(sx, sy2, isz, fg);
-                else if (m.kind == MarkerKind::PayNSpray)   gfx.DrawSprayWrenchIcon(sx, sy2, isz, fg);
-                else if (m.kind == MarkerKind::Clothing)    gfx.DrawShirtIcon(sx, sy2, isz, fg);
-                else if (m.kind == MarkerKind::Race)        gfx.DrawFlagIcon(sx, sy2, isz, fg);
-                else if (m.letter != 0) {
-                    char txt[2] = { m.letter, 0 };
-                    gfx.DrawText(txt, sx, sy2 - 7.5f * rtScale, UI::FontStyle::CoolveticaBold, 14.0f * rtScale, fg, UI::Align::Center, false);
-                }
+                DrawMarkerGlyph(gfx, m, sx, sy2, isz, fg, bg, 14.0f * rtScale);
             }
 
             // 4) Active Waypoint (bright yellow blip + pin, clamps to minimap edge when far!)

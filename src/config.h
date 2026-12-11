@@ -174,6 +174,7 @@ struct HudConfig {
     bool  enable3DMap         = true;       // Press M for Interactive 3D Liberty City World Map (Dark Mode)
     int   mapKey              = 'M';        // M (77) toggle 3D World Map
     bool  startMapIn2D        = false;      // Start World Map in 2D Top-Down View instead of 3D
+    bool  showCutLandmarks    = true;       // Show Hidden Enterable Interiors & Cut-Content Landmarks on 3D Map
     bool  enable3DMinimap     = true;       // Press N to toggle live 3D perspective directly inside the Minimap
     bool  minimap3DDefault    = false;      // Start with 3D Minimap enabled on launch
     bool  auto3DMinimapCar    = true;       // Auto-switch minimap to 3D for 9s on entering a car
@@ -300,6 +301,7 @@ struct HudConfig {
         enable3DMap         = GetPrivateProfileIntA("WorldMap", "Enable3DMap", 1, p) != 0;
         mapKey              = GetPrivateProfileIntA("WorldMap", "MapKeyVK", 'M', p);
         startMapIn2D        = GetPrivateProfileIntA("WorldMap", "StartMapIn2D", 0, p) != 0;
+        showCutLandmarks    = GetPrivateProfileIntA("WorldMap", "ShowCutLandmarks", 1, p) != 0;
         enable3DMinimap     = GetPrivateProfileIntA("WorldMap", "Enable3DMinimap", 1, p) != 0;
         minimap3DDefault    = GetPrivateProfileIntA("WorldMap", "Minimap3DDefault", 0, p) != 0;
         auto3DMinimapCar    = GetPrivateProfileIntA("WorldMap", "Auto3DMinimapOnCarEntry", 1, p) != 0;
@@ -393,6 +395,7 @@ struct HudConfig {
         WriteInt("QoL", "RememberWeaponOnCarExit", rememberFootWeapon ? 1 : 0, p);
 
         WriteInt("WorldMap", "StartMapIn2D", startMapIn2D ? 1 : 0, p);
+        WriteInt("WorldMap", "ShowCutLandmarks", showCutLandmarks ? 1 : 0, p);
         WriteInt("WorldMap", "Enable3DMinimap", enable3DMinimap ? 1 : 0, p);
         WriteInt("WorldMap", "Auto3DMinimapOnCarEntry", auto3DMinimapCar ? 1 : 0, p);
 

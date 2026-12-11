@@ -94,6 +94,7 @@ namespace Hash {
     constexpr uint32_t GET_AMMO_IN_CLIP            = 0x612C748F;
     constexpr uint32_t HAS_CHAR_GOT_WEAPON         = 0x11F759DE;
     constexpr uint32_t SET_CURRENT_CHAR_WEAPON     = 0x6CF44DD6;
+    constexpr uint32_t GIVE_WEAPON_TO_CHAR         = 0x03E90416;
     constexpr uint32_t SET_TIME_SCALE              = 0x24D467CC;
     constexpr uint32_t STORE_SCORE                 = 0x1E203014;
     constexpr uint32_t GET_NAME_OF_ZONE            = 0x25442DF7;
@@ -194,6 +195,7 @@ struct NativeTable {
     NativeHandler getAmmoInClip           = nullptr;
     NativeHandler hasCharGotWeapon        = nullptr;
     NativeHandler setCurrentCharWeapon    = nullptr;
+    NativeHandler giveWeaponToChar        = nullptr;
     NativeHandler setTimeScale            = nullptr;
     NativeHandler storeScore              = nullptr;
     NativeHandler getNameOfZone           = nullptr;
@@ -336,6 +338,7 @@ struct NativeTable {
         getAmmoInClip         = find(Hash::GET_AMMO_IN_CLIP);
         hasCharGotWeapon      = find(Hash::HAS_CHAR_GOT_WEAPON);
         setCurrentCharWeapon  = find(Hash::SET_CURRENT_CHAR_WEAPON);
+        giveWeaponToChar      = find(Hash::GIVE_WEAPON_TO_CHAR);
         setTimeScale          = find(Hash::SET_TIME_SCALE);
         storeScore            = find(Hash::STORE_SCORE);
         getNameOfZone         = find(Hash::GET_NAME_OF_ZONE);

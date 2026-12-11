@@ -1193,6 +1193,92 @@ public:
         DrawRect(px, cy - size * 0.36f, size * 0.54f, size * 0.34f, col);
     }
 
+    // Crisp Car Wash Icon (car body flanked by vertical brush bars)
+    void DrawCarWashIcon(float cx, float cy, float size, D3DCOLOR col) {
+        float t = std::max(1.4f, size * 0.12f);
+        // Side wash-brush bars
+        DrawRect(cx - size * 0.44f, cy - size * 0.32f, t, size * 0.64f, col);
+        DrawRect(cx + size * 0.44f - t, cy - size * 0.32f, t, size * 0.64f, col);
+        // Compact car silhouette in center
+        DrawRect(cx - size * 0.24f, cy - size * 0.04f, size * 0.48f, size * 0.24f, col);
+        DrawRect(cx - size * 0.16f, cy - size * 0.22f, size * 0.32f, size * 0.20f, col);
+        DrawRect(cx - size * 0.21f, cy + size * 0.20f, size * 0.11f, size * 0.10f, col);
+        DrawRect(cx + size * 0.10f, cy + size * 0.20f, size * 0.11f, size * 0.10f, col);
+    }
+
+    // Crisp Fork & Knife Icon (Restaurant / Burger Shot)
+    void DrawFoodIcon(float cx, float cy, float size, D3DCOLOR col) {
+        float t = std::max(1.3f, size * 0.11f);
+        // Fork (left)
+        float fx = cx - size * 0.18f;
+        DrawRect(fx - t * 0.5f, cy - size * 0.02f, t, size * 0.40f, col);
+        DrawRect(fx - size * 0.13f, cy - size * 0.08f, size * 0.26f, t, col);
+        DrawRect(fx - size * 0.13f, cy - size * 0.36f, t * 0.72f, size * 0.30f, col);
+        DrawRect(fx - t * 0.36f, cy - size * 0.36f, t * 0.72f, size * 0.30f, col);
+        DrawRect(fx + size * 0.13f - t * 0.72f, cy - size * 0.36f, t * 0.72f, size * 0.30f, col);
+        // Knife (right)
+        float kx = cx + size * 0.19f;
+        DrawRect(kx - t * 0.5f, cy - size * 0.36f, t, size * 0.74f, col);
+        DrawTriangle(kx - t * 0.5f, cy - size * 0.36f, kx - size * 0.12f, cy - size * 0.02f, kx - t * 0.5f, cy - size * 0.02f, col);
+    }
+
+    // Crisp Cocktail / Martini Glass Icon (Bar & Pub)
+    void DrawDrinkIcon(float cx, float cy, float size, D3DCOLOR col) {
+        float t = std::max(1.3f, size * 0.11f);
+        // Glass bowl
+        DrawTriangle(cx - size * 0.36f, cy - size * 0.34f,
+                     cx + size * 0.36f, cy - size * 0.34f,
+                     cx, cy + size * 0.06f, col);
+        // Stem & base
+        DrawRect(cx - t * 0.5f, cy + size * 0.02f, t, size * 0.34f, col);
+        DrawRect(cx - size * 0.22f, cy + size * 0.32f, size * 0.44f, t, col);
+    }
+
+    // Crisp Stage / Club Spotlight Icon (Cabaret / Comedy / Strip Club / Nightclub)
+    void DrawClubIcon(float cx, float cy, float size, D3DCOLOR col) {
+        // Spotlight / stage star badge
+        DrawStar(cx, cy - size * 0.04f, size * 0.40f, size * 0.17f, col, col, true);
+        DrawRect(cx - size * 0.28f, cy + size * 0.30f, size * 0.56f, std::max(1.3f, size * 0.11f), col);
+    }
+
+    // Crisp Bowling Ball Icon (3 finger holes feel -> crisp disc + pins/ring)
+    void DrawBowlingIcon(float cx, float cy, float size, D3DCOLOR col, D3DCOLOR holeCol) {
+        float r = size * 0.38f;
+        DrawCircle(cx, cy, r, col, 16);
+        float hr = std::max(1.1f, size * 0.075f);
+        DrawCircle(cx - r * 0.28f, cy - r * 0.30f, hr, holeCol, 8);
+        DrawCircle(cx + r * 0.24f, cy - r * 0.30f, hr, holeCol, 8);
+        DrawCircle(cx - r * 0.02f, cy - r * 0.02f, hr, holeCol, 8);
+    }
+
+    // Crisp Bullseye Target Icon (Darts)
+    void DrawDartsIcon(float cx, float cy, float size, D3DCOLOR col, D3DCOLOR cutCol) {
+        DrawCircle(cx, cy, size * 0.39f, col, 16);
+        DrawCircle(cx, cy, size * 0.25f, cutCol, 14);
+        DrawCircle(cx, cy, size * 0.12f, col, 12);
+    }
+
+    // Crisp Medical Cross Icon (Hospital)
+    void DrawCrossIcon(float cx, float cy, float size, D3DCOLOR col) {
+        float arm = size * 0.68f;
+        float thick = size * 0.24f;
+        DrawRect(cx - arm * 0.5f, cy - thick * 0.5f, arm, thick, col);
+        DrawRect(cx - thick * 0.5f, cy - arm * 0.5f, thick, arm, col);
+    }
+
+    // Crisp Transit / Subway Train Icon
+    void DrawTransitIcon(float cx, float cy, float size, D3DCOLOR col, D3DCOLOR cutCol) {
+        float w = size * 0.56f;
+        float h = size * 0.64f;
+        DrawRoundedRect(cx - w * 0.5f, cy - h * 0.5f, w, h, size * 0.12f, col, 6);
+        // Windshield
+        DrawRect(cx - w * 0.34f, cy - h * 0.32f, w * 0.68f, h * 0.32f, cutCol);
+        // Headlights
+        float lr = std::max(1.1f, size * 0.065f);
+        DrawCircle(cx - w * 0.22f, cy + h * 0.24f, lr, cutCol, 8);
+        DrawCircle(cx + w * 0.22f, cy + h * 0.24f, lr, cutCol, 8);
+    }
+
     // Crisp Weather Cloud + Rain/Storm Icon (Phone Weather Alert above Minimap!)
     void DrawWeatherCloudIcon(float cx, float cy, float size, D3DCOLOR col, bool isStorm) {
         float s = size * 0.5f;
