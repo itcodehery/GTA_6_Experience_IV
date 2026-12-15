@@ -1348,48 +1348,6 @@ public:
             }
         }
 
-        // 3b) Hidden Enterable Interiors & GTA IV Cut-Content Landmarks (toggleable in Settings)
-        if (cfg.showCutLandmarks) {
-            struct CutLandmark {
-                float x, y, z;
-                const char* title;
-                const char* sub;
-                const char* desc;
-                const char* detVal;
-            };
-            static const CutLandmark kCutLandmarks[] = {
-                {  -607.6f,  -756.5f, 62.0f, "HEART OF LIBERTY CITY",   "Hidden Interior  -  Happiness Island",
-                  "Climb to the Statue of Happiness terrace and walk through the 'No Hidden Content This Way' door.", "SECRET INTERIOR" },
-                {   518.0f,  -385.0f, 12.0f, "ABANDONED COLONY HOSPITAL","Hidden Interior  -  South Colony Island",
-                  "Open-air abandoned hospital ruins at the southern tip of Colony Island—walk straight through the ground archways.", "ENTERABLE RUINS" },
-                {  -130.0f,   755.0f, 16.0f, "THE LIBERTONIAN MUSEUM",  "Hidden Interior  -  Middle Park East",
-                  "Fully modeled dinosaur & art museum interior (enterable via open side doors / mission state).", "ENTERABLE INTERIOR" },
-                {    25.0f,  -445.0f, 15.0f, "BANK OF LIBERTY",         "Hidden Interior  -  Chinatown",
-                  "Flagship bank lobby & vault corridors on Columbus Ave & Calcium St (open in freeroam / Three Leaf Clover).", "ENTERABLE INTERIOR" },
-                { -1090.0f,  1796.0f, 28.0f, "ABANDONED ALDERNEY CASINO","Cut-Content Interior  -  Westdyke",
-                  "Massive dilapidated boardwalk casino interior with skylight roof and multi-level catwalks.", "ENTERABLE RUINS" },
-                { -1535.0f,   134.0f, 12.0f, "SPRUNK FACTORY RUINS",    "Hidden Interior  -  Alderney",
-                  "Abandoned industrial Sprunk bottling plant with an enterable multi-floor factory floor.", "ENTERABLE FACTORY" },
-                {  -642.0f,   265.0f,  5.0f, "LIBERTY FERRY TERMINAL",  "Cut Transit Feature  -  Westminster",
-                  "Remnant of GTA IV's scrapped public ferry system that once connected Algonquin, Alderney, and Broker.", "CUT CONTENT SITE" },
-                {  1227.0f,   187.0f, 33.0f, "SCHOTTLER MEDICAL CENTER","Enterable Hospital  -  Broker",
-                  "One of Liberty City's fully enterable hospital interiors with waiting rooms, hallways, and Sprunk machines.", "ENTERABLE INTERIOR" }
-            };
-            for (const auto& lm : kCutLandmarks) {
-                WorldMap::MapMarker m{};
-                m.x = lm.x; m.y = lm.y; m.z = lm.z;
-                m.kind  = WorldMap::MarkerKind::Landmark;
-                m.color = UI::RGBA(244, 214, 118, 255);
-                m.label = lm.title;
-                m.subtitle = lm.sub;
-                m.description = lm.desc;
-                m.detailLabel = "DISCOVERY";
-                m.detailValue = lm.detVal;
-                m.detailIsCash = false;
-                tmpMarkers.push_back(m);
-            }
-        }
-
         // 4) Read live GTA IV GPS route polyline (slot 1 = Waypoint, slot 0 = Mission)
         std::vector<GTA4::Vec3> nodes;
         std::vector<uint8_t> nodeInfo;

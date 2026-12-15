@@ -89,8 +89,7 @@ enum class MarkerKind : int {
     Activity    = 13,
     Transit     = 14,
     Service     = 15,
-    Landmark    = 16,
-    Other       = 17
+    Other       = 16
 };
 
 struct MapMarker {
@@ -387,7 +386,7 @@ public:
         if (cat == MarkerCategory::Safehouses) return k == MarkerKind::Safehouse || k == MarkerKind::Clothing || k == MarkerKind::Race;
         if (cat == MarkerCategory::Activities) return k == MarkerKind::Internet || k == MarkerKind::Food || k == MarkerKind::Bar ||
                                                       k == MarkerKind::Club || k == MarkerKind::Activity || k == MarkerKind::Transit ||
-                                                      k == MarkerKind::Service || k == MarkerKind::Landmark;
+                                                      k == MarkerKind::Service;
         return true;
     }
 
@@ -409,7 +408,6 @@ public:
             case MarkerKind::Activity:    return UI::RGBA(118, 232, 192, 255); // Seafoam Activities (Bowling/Pool/Darts)
             case MarkerKind::Transit:     return UI::RGBA(162, 198, 246, 255); // Steel-Blue Transit/Heli/Subway
             case MarkerKind::Service:     return UI::RGBA(248, 124, 128, 255); // Crisp Coral-Red Hospital/Emergency
-            case MarkerKind::Landmark:    return UI::RGBA(244, 214, 118, 255); // Champagne-Gold Hidden Interior / Cut Landmark
             default:                      return UI::RGBA(226, 232, 240, 255);
         }
     }
@@ -450,9 +448,6 @@ public:
                 char txt[2] = { m.letter ? m.letter : 'S', 0 };
                 gfx.DrawText(txt, cx, cy - textSize * 0.55f, UI::FontStyle::CoolveticaBold, textSize, iconCol, UI::Align::Center, false);
             }
-        }
-        else if (m.kind == MarkerKind::Landmark) {
-            gfx.DrawStar(cx, cy, size * 0.44f, size * 0.19f, iconCol, iconCol, true);
         }
         else if (m.letter != 0) {
             char txt[2] = { m.letter, 0 };
@@ -1927,7 +1922,6 @@ public:
             const float miniR = (isExpanded ? 10.8f : 9.8f) * rtScale;
             const float cullR = (isExpanded || zoomOutEase > 0.2f) ? 720.0f : 480.0f;
             for (const auto& m : markers) {
-                if (m.kind == MarkerKind::Landmark) continue; // Keep cut-content landmarks on full-screen 3D World Map only
                 bool isActiveObj = (m.kind == MarkerKind::Mission && m.letter == '!');
                 float sx = 0.0f, sy2 = 0.0f;
                 bool clamped = false;
