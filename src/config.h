@@ -121,6 +121,7 @@ struct HudConfig {
     float wheelSlowMo         = 0.25f;   // Time scale while holding TAB (1.0 = no slow-mo)
     bool  showRadarOverlay    = true;    // Seamless rounded-rect minimap frame & docked header
     bool  alwaysShowVehCard   = false;   // If false, vehicle/area header dynamically fades in on enter/change/GPS
+    bool  alwaysShowVehStatus = true;    // If true, Engine/Body/Fuel circles persist in vehicle; if false, auto-hide (H to reveal)
     bool  showLocationScript  = true;    // Bottom-right cursive Vice City district name
     bool  showIslandLogos     = true;    // Top-center bespoke island logos when crossing between the 4 islands
     bool  showCustomReticle   = true;    // Dynamic per-weapon GTA 6-style T-reticles replacing vanilla GTA IV crosshair
@@ -133,7 +134,7 @@ struct HudConfig {
     bool  showLcpdDispatch    = true;    // Live LCPD/NOOSE/FIB Dispatch micro-strip under compass when wanted
     bool  showCustomTooltips  = false;   // Disabled by default: use GTA IV native tooltips
     bool  showWastedBusted    = true;    // GTA 6 style Wasted (red) & Busted (blue) full-screen overlay + Pricedown title
-    bool  showCustomRadioHud  = false;   // Disabled: use native GTA IV radio switcher (cop scanner auto-hides while switching)
+    bool  showCustomRadioHud  = true;    // GTA 6 Horizontal 5-Tile Radio Carousel Switcher (replaces vanilla strip)
     bool  showCustomSubtitles = true;    // Smaller Coolvetica subtitles preserving all GTA IV character colors
     bool  showCustomMission   = true;    // Cinematic centered Bebas Neue Mission Title card with mission details
     bool  enableRadarExpand   = true;    // Press Left Alt for smoothly animated expanded minimap + wider zoom
@@ -162,7 +163,11 @@ struct HudConfig {
     // v11: GTA 6 UI Micro-Polish (NO parallax)
     bool  showCashDeltas      = true;       // GTA 6 "+ $200" + circular wallet icon notification
     bool  showKillMarker      = true;       // Subtle red X kill confirmation flash at center reticle
-    bool  showNpcPrompt       = true;       // Bottom-right GTA 6 RMB NPC interaction prompt
+    bool  showNpcPrompt       = true;       // GTA 6 RMB NPC interaction prompt (Greet / Antagonize / Threaten)
+    bool  enableTrunkStash    = true;       // Personal Car Trunk Weapon Stash (3D contextual prompt behind car)
+    bool  enableWitnessSystem = true;       // LCPD Witness System (stop witnesses before they report street crimes)
+    bool  enableStoreRobbery  = true;       // Hold-Up Store & Diner Robberies (aim at counter inside shops)
+    bool  enablePhotoMode     = true;       // Press P (or Items Wheel) for GTA 6 Cinematic Photo Mode
     bool  enablePassiveRegen  = true;       // GTA 6 passive health regen up to 50% out of combat
     bool  enablePersonalCar   = true;       // Persistent Personal Vehicle save/track/deliver system
     bool  showSpeedometer     = true;       // Circular speedometer ring to the right of the minimap
@@ -243,6 +248,7 @@ struct HudConfig {
         if (wheelSlowMo > 1.0f)  wheelSlowMo = 1.0f;
         showRadarOverlay    = GetPrivateProfileIntA("Widgets", "ShowRadarOverlay", 1, p) != 0;
         alwaysShowVehCard   = GetPrivateProfileIntA("Widgets", "AlwaysShowVehicleCard", 0, p) != 0;
+        alwaysShowVehStatus = GetPrivateProfileIntA("Widgets", "AlwaysShowVehStatus", 1, p) != 0;
         showLocationScript  = GetPrivateProfileIntA("Widgets", "ShowLocationScript", 1, p) != 0;
         showIslandLogos     = GetPrivateProfileIntA("Widgets", "ShowIslandLogos", 1, p) != 0;
         showCustomReticle   = GetPrivateProfileIntA("Widgets", "ShowCustomReticle", 1, p) != 0;
@@ -255,7 +261,7 @@ struct HudConfig {
         showLcpdDispatch    = GetPrivateProfileIntA("Widgets", "ShowLcpdDispatch", 1, p) != 0;
         showCustomTooltips  = GetPrivateProfileIntA("Widgets", "ShowCustomTooltips", 0, p) != 0;
         showWastedBusted    = GetPrivateProfileIntA("Widgets", "ShowWastedBusted", 1, p) != 0;
-        showCustomRadioHud  = GetPrivateProfileIntA("Widgets", "ShowCustomRadioSwitcher", 0, p) != 0;
+        showCustomRadioHud  = GetPrivateProfileIntA("Widgets", "ShowCustomRadioSwitcher", 1, p) != 0;
         showCustomSubtitles = GetPrivateProfileIntA("Widgets", "ShowCustomSubtitles", 1, p) != 0;
         showCustomMission   = GetPrivateProfileIntA("Widgets", "ShowCustomMissionTitle", 1, p) != 0;
         enableRadarExpand   = GetPrivateProfileIntA("Widgets", "EnableRadarExpand", 1, p) != 0;
@@ -287,6 +293,10 @@ struct HudConfig {
         showCashDeltas      = GetPrivateProfileIntA("Polish", "ShowCashDeltas", 1, p) != 0;
         showKillMarker      = GetPrivateProfileIntA("Polish", "ShowKillMarker", 1, p) != 0;
         showNpcPrompt       = GetPrivateProfileIntA("Polish", "ShowNpcPrompt", 1, p) != 0;
+        enableTrunkStash    = GetPrivateProfileIntA("Polish", "EnableTrunkStash", 1, p) != 0;
+        enableWitnessSystem = GetPrivateProfileIntA("Polish", "EnableWitnessSystem", 1, p) != 0;
+        enableStoreRobbery  = GetPrivateProfileIntA("Polish", "EnableStoreRobbery", 1, p) != 0;
+        enablePhotoMode     = GetPrivateProfileIntA("Polish", "EnablePhotoMode", 1, p) != 0;
         enablePassiveRegen  = GetPrivateProfileIntA("Polish", "EnablePassiveRegen", 1, p) != 0;
         enablePersonalCar   = GetPrivateProfileIntA("Polish", "EnablePersonalCar", 1, p) != 0;
         showSpeedometer     = GetPrivateProfileIntA("Polish", "ShowSpeedometer", 1, p) != 0;
@@ -353,6 +363,7 @@ struct HudConfig {
         WriteInt("General", "UseMPH", useMph ? 1 : 0, p);
 
         WriteInt("Widgets", "DynamicStatusBars", dynamicStatusBars ? 1 : 0, p);
+        WriteInt("Widgets", "AlwaysShowVehStatus", alwaysShowVehStatus ? 1 : 0, p);
         WriteInt("Widgets", "ShowCompass", showCompass ? 1 : 0, p);
         WriteInt("Widgets", "ShowIslandLogos", showIslandLogos ? 1 : 0, p);
         WriteInt("Widgets", "ShowCustomReticle", showCustomReticle ? 1 : 0, p);
@@ -384,6 +395,10 @@ struct HudConfig {
         WriteInt("Polish", "ShowKillMarker", showKillMarker ? 1 : 0, p);
         WriteInt("Polish", "EnablePassiveRegen", enablePassiveRegen ? 1 : 0, p);
         WriteInt("Polish", "EnablePersonalCar", enablePersonalCar ? 1 : 0, p);
+        WriteInt("Polish", "EnableTrunkStash", enableTrunkStash ? 1 : 0, p);
+        WriteInt("Polish", "EnableWitnessSystem", enableWitnessSystem ? 1 : 0, p);
+        WriteInt("Polish", "EnableStoreRobbery", enableStoreRobbery ? 1 : 0, p);
+        WriteInt("Polish", "EnablePhotoMode", enablePhotoMode ? 1 : 0, p);
         WriteInt("Polish", "ShowSpeedometer", showSpeedometer ? 1 : 0, p);
         WriteInt("Polish", "EnableWeatherAlerts", enableWeatherAlerts ? 1 : 0, p);
 

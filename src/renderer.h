@@ -98,6 +98,7 @@ public:
     float                 screenH    = 1080.0f;
     uint64_t              frameCount = 0;
 
+    bool hasBebas        = false;
     bool hasBayon        = false;
     bool hasJakarta      = false;
     bool hasJakartaBold  = false;
@@ -144,6 +145,7 @@ public:
                 ++loaded;
             }
         };
+        tryLoad("BebasNeue.ttf",               hasBebas);
         tryLoad("Bayon-Regular.ttf",           hasBayon);
         tryLoad("PlusJakartaSans-Regular.ttf", hasJakarta);
         tryLoad("PlusJakartaSans-Bold.ttf",    hasJakartaBold);
@@ -166,7 +168,7 @@ public:
             RemoveFontResourceExW(wf.c_str(), FR_PRIVATE, 0);
         }
         loadedFontFiles.clear();
-        hasBayon = hasJakarta = hasJakartaBold = hasPricedown = false;
+        hasBebas = hasBayon = hasJakarta = hasJakartaBold = hasPricedown = false;
         if (gdiReady) {
             Gdiplus::GdiplusShutdown(gdiToken);
             gdiReady = false;
@@ -252,9 +254,8 @@ public:
     }
 
     void EndFrame() {
-        if (blurTexA) { blurTexA->Release(); blurTexA = nullptr; }
-        if (blurTexB) { blurTexB->Release(); blurTexB = nullptr; }
-        blurW = blurH = 0;
+        // Keep blurTexA/blurTexB cached across frames (released only in OnLostDevice)
+        // so DXVK never churns D3DUSAGE_RENDERTARGET Vulkan allocations 60x/sec!
         if (stateBlock) {
             stateBlock->Apply();
         }
@@ -1279,6 +1280,46 @@ public:
         DrawCircle(cx + w * 0.22f, cy + h * 0.24f, lr, cutCol, 8);
     }
 
+    // GTA 6 Red Pill Bottle Icon (Zombix bottom-left health item!)
+    void DrawPillBottleIcon(float cx, float cy, float size, float alpha) {
+        uint8_t a = static_cast<uint8_t>(255 * alpha);
+        float bw = size * 0.46f;
+        float bh = size * 0.62f;
+        float by = cy - size * 0.16f;
+        // White screw cap
+        float capW = bw * 0.84f;
+        float capH = size * 0.16f;
+        DrawRoundedRect(cx - capW * 0.5f, by - capH + size * 0.02f, capW, capH, size * 0.04f, UI::RGBA(238, 240, 244, a), 6);
+        DrawRect(cx - capW * 0.44f, by - size * 0.02f, capW * 0.88f, size * 0.04f, UI::RGBA(175, 180, 188, a));
+        // Red bottle body + subtle right-side shade
+        DrawRoundedRect(cx - bw * 0.5f, by, bw, bh, size * 0.08f, UI::RGBA(232, 62, 52, a), 8);
+        DrawRect(cx + bw * 0.14f, by + size * 0.05f, bw * 0.34f, bh - size * 0.10f, UI::RGBA(186, 40, 34, static_cast<uint8_t>(140 * alpha)));
+        // White front label band + tiny red emblem
+        float labH = bh * 0.46f;
+        float labY = by + bh * 0.26f;
+        DrawRect(cx - bw * 0.46f, labY, bw * 0.92f, labH, UI::RGBA(244, 242, 238, a));
+        DrawRect(cx - bw * 0.24f, labY + labH * 0.24f, bw * 0.48f, labH * 0.18f, UI::RGBA(218, 56, 48, a));
+        DrawRect(cx - bw * 0.18f, labY + labH * 0.56f, bw * 0.36f, labH * 0.14f, UI::RGBA(150, 156, 166, a));
+    }
+
+    // GTA 6 Auto-Injector / Trauma Kit Icon (bottom-left health item!)
+    void DrawTraumaInjectorIcon(float cx, float cy, float size, float alpha) {
+        uint8_t a = static_cast<uint8_t>(255 * alpha);
+        float w = size * 0.22f;
+        float h = size * 0.64f;
+        float y0 = cy - h * 0.48f;
+        // Top plunger cap
+        DrawRect(cx - w * 0.64f, y0 - size * 0.08f, w * 1.28f, size * 0.07f, UI::RGBA(198, 204, 212, a));
+        DrawRect(cx - w * 0.36f, y0 - size * 0.02f, w * 0.72f, size * 0.06f, UI::RGBA(156, 162, 172, a));
+        // Main metallic injector barrel
+        DrawRoundedRect(cx - w * 0.5f, y0, w, h, size * 0.04f, UI::RGBA(206, 212, 220, a), 6);
+        DrawRect(cx + w * 0.10f, y0 + size * 0.02f, w * 0.38f, h - size * 0.04f, UI::RGBA(146, 152, 162, static_cast<uint8_t>(160 * alpha)));
+        // Gold/amber medical band near center
+        DrawRect(cx - w * 0.5f, y0 + h * 0.34f, w, h * 0.18f, UI::RGBA(238, 198, 86, a));
+        // Bottom injector tip
+        DrawRect(cx - w * 0.28f, y0 + h, w * 0.56f, size * 0.09f, UI::RGBA(126, 132, 142, a));
+    }
+
     // Crisp Weather Cloud + Rain/Storm Icon (Phone Weather Alert above Minimap!)
     void DrawWeatherCloudIcon(float cx, float cy, float size, D3DCOLOR col, bool isStorm) {
         float s = size * 0.5f;
@@ -1500,7 +1541,7 @@ public:
         int weight = FW_NORMAL;
         switch (style) {
             case FontStyle::BebasCaps:
-                face   = hasBayon ? L"Bayon" : L"Impact";
+                face   = hasBebas ? L"Bebas Neue" : (hasBayon ? L"Bayon" : L"Impact");
                 weight = FW_NORMAL;
                 break;
             case FontStyle::Coolvetica:
@@ -1652,13 +1693,25 @@ private:
         if (normalizeBaseline) {
             TEXTMETRICW tm{};
             if (GetTextMetricsW(hdc, &tm)) {
-                int targetAscentHi = static_cast<int>(std::round(hiPx * 0.90f));
-                if (tm.tmAscent > targetAscentHi) {
-                    excessAscentHi = tm.tmAscent - targetAscentHi;
+                bool isBebas = (std::wcscmp(face, L"Bebas Neue") == 0);
+                if (isBebas) {
+                    // Bebas Neue is an all-caps display font: trim its top internal leading so
+                    // the visual cap-box sits dead-center in every button, keycap, pill, and header!
+                    int capTopTrim = std::max(0, static_cast<int>(tm.tmInternalLeading) - hiPx / 18);
+                    int targetAscentHi = static_cast<int>(std::round(hiPx * 0.84f));
+                    int ascTrim = (tm.tmAscent > targetAscentHi) ? (tm.tmAscent - targetAscentHi) : 0;
+                    excessAscentHi = std::max(capTopTrim, ascTrim);
+                    int trimmedH = static_cast<int>(hiSz.cy) - excessAscentHi;
+                    effHiH = std::max(hiPx, std::min(trimmedH, static_cast<int>(std::round(hiPx * 1.12f))));
+                } else {
+                    int targetAscentHi = static_cast<int>(std::round(hiPx * 0.90f));
+                    if (tm.tmAscent > targetAscentHi) {
+                        excessAscentHi = tm.tmAscent - targetAscentHi;
+                    }
+                    int trimmedH = static_cast<int>(hiSz.cy) - excessAscentHi;
+                    int maxLatinH = static_cast<int>(std::round(hiPx * 1.28f));
+                    effHiH = std::max(hiPx, std::min(trimmedH, maxLatinH));
                 }
-                int trimmedH = static_cast<int>(hiSz.cy) - excessAscentHi;
-                int maxLatinH = static_cast<int>(std::round(hiPx * 1.28f));
-                effHiH = std::max(hiPx, std::min(trimmedH, maxLatinH));
             }
         }
 

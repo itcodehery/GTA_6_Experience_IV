@@ -96,6 +96,8 @@ namespace Hash {
     constexpr uint32_t SET_CURRENT_CHAR_WEAPON     = 0x6CF44DD6;
     constexpr uint32_t GIVE_WEAPON_TO_CHAR         = 0x03E90416;
     constexpr uint32_t SET_TIME_SCALE              = 0x24D467CC;
+    constexpr uint32_t PAUSE_GAME                  = 0x7FB41425;
+    constexpr uint32_t UNPAUSE_GAME                = 0x2A783A43;
     constexpr uint32_t STORE_SCORE                 = 0x1E203014;
     constexpr uint32_t GET_NAME_OF_ZONE            = 0x25442DF7;
     constexpr uint32_t FIND_STREET_NAME_AT_POS     = 0x49763A4F;
@@ -157,6 +159,16 @@ namespace Hash {
     constexpr uint32_t SET_CAM_FOV                 = 0x55D470C2;
     constexpr uint32_t SET_CAR_HEALTH              = 0x49B6525C;
     constexpr uint32_t SET_ENGINE_HEALTH           = 0x3F413561;
+    constexpr uint32_t FIX_CAR                     = 0x3D562F78;
+    constexpr uint32_t SET_VEHICLE_DIRT_LEVEL      = 0x02A57428;
+    constexpr uint32_t CREATE_CAM                  = 0x694A0DC1;
+    constexpr uint32_t SET_CAM_ACTIVE              = 0x43E42686;
+    constexpr uint32_t SET_CAM_PROPAGATE           = 0x44414E60;
+    constexpr uint32_t SET_CAM_POS                 = 0x152F6314;
+    constexpr uint32_t SET_CAM_ROT                 = 0x746744D1;
+    constexpr uint32_t ACTIVATE_SCRIPTED_CAMS      = 0x3EBE11B9;
+    constexpr uint32_t DESTROY_CAM                 = 0x14334EEE;
+    constexpr uint32_t GET_RADIO_NAME              = 0x7EC9580E;
     constexpr uint32_t SET_ROUTE                   = 0x7B8D68E7;
 }
 
@@ -168,9 +180,12 @@ struct PoliceUnitInfo {
 };
 
 struct ScannedPedInfo {
-    Vec3  pos;
-    float dist;
-    bool  isCop;
+    Vec3        pos;
+    float       dist;
+    bool        isCop;
+    bool        inCar;
+    const void* ptr;
+    uint32_t    handle;
 };
 
 struct NativeTable {
@@ -197,6 +212,8 @@ struct NativeTable {
     NativeHandler setCurrentCharWeapon    = nullptr;
     NativeHandler giveWeaponToChar        = nullptr;
     NativeHandler setTimeScale            = nullptr;
+    NativeHandler pauseGame               = nullptr;
+    NativeHandler unpauseGame             = nullptr;
     NativeHandler storeScore              = nullptr;
     NativeHandler getNameOfZone           = nullptr;
     NativeHandler findStreetNameAtPos     = nullptr;
@@ -258,6 +275,16 @@ struct NativeTable {
     NativeHandler setCamFov               = nullptr;
     NativeHandler setCarHealth            = nullptr;
     NativeHandler setEngineHealth         = nullptr;
+    NativeHandler fixCar                  = nullptr;
+    NativeHandler setVehicleDirtLevel     = nullptr;
+    NativeHandler createCam               = nullptr;
+    NativeHandler setCamActive            = nullptr;
+    NativeHandler setCamPropagate         = nullptr;
+    NativeHandler setCamPos               = nullptr;
+    NativeHandler setCamRot               = nullptr;
+    NativeHandler activateScriptedCams    = nullptr;
+    NativeHandler destroyCam              = nullptr;
+    NativeHandler getRadioName            = nullptr;
     NativeHandler setRoute                = nullptr;
 
     int32_t*  pPlayerInFocus = nullptr;
@@ -340,6 +367,8 @@ struct NativeTable {
         setCurrentCharWeapon  = find(Hash::SET_CURRENT_CHAR_WEAPON);
         giveWeaponToChar      = find(Hash::GIVE_WEAPON_TO_CHAR);
         setTimeScale          = find(Hash::SET_TIME_SCALE);
+        pauseGame             = find(Hash::PAUSE_GAME);
+        unpauseGame           = find(Hash::UNPAUSE_GAME);
         storeScore            = find(Hash::STORE_SCORE);
         getNameOfZone         = find(Hash::GET_NAME_OF_ZONE);
         findStreetNameAtPos   = find(Hash::FIND_STREET_NAME_AT_POS);
@@ -401,6 +430,16 @@ struct NativeTable {
         setCamFov             = find(Hash::SET_CAM_FOV);
         setCarHealth          = find(Hash::SET_CAR_HEALTH);
         setEngineHealth       = find(Hash::SET_ENGINE_HEALTH);
+        fixCar                = find(Hash::FIX_CAR);
+        setVehicleDirtLevel   = find(Hash::SET_VEHICLE_DIRT_LEVEL);
+        createCam             = find(Hash::CREATE_CAM);
+        setCamActive          = find(Hash::SET_CAM_ACTIVE);
+        setCamPropagate       = find(Hash::SET_CAM_PROPAGATE);
+        setCamPos             = find(Hash::SET_CAM_POS);
+        setCamRot             = find(Hash::SET_CAM_ROT);
+        activateScriptedCams  = find(Hash::ACTIVATE_SCRIPTED_CAMS);
+        destroyCam            = find(Hash::DESTROY_CAM);
+        getRadioName          = find(Hash::GET_RADIO_NAME);
         setRoute              = find(Hash::SET_ROUTE);
 
         if (getPlayerId) {
@@ -763,7 +802,7 @@ struct NativeTable {
                             }
                         }
                     }
-                    outScanPeds[outScanCount++] = { { px, py, pz + 0.85f }, std::sqrt(d2), isCop };
+                    outScanPeds[outScanCount++] = { { px, py, pz + 0.85f }, std::sqrt(d2), isCop, false, ped, handle };
                 }
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {

@@ -106,10 +106,21 @@ struct TooltipToken {
     bool        isNewline = false;
 };
 
+enum class FeedIconKind : uint8_t {
+    None      = 0,
+    Wallet    = 1,
+    Zombix    = 2,
+    TraumaKit = 3,
+    Car       = 4
+};
+
 struct CashDeltaPopup {
-    int32_t delta    = 0;
-    float   timer    = 0.0f;
-    float   duration = 2.6f;
+    int32_t      delta    = 0;
+    float        timer    = 0.0f;
+    float        duration = 2.8f;
+    std::string  text;
+    D3DCOLOR     color    = 0xFFFFFFFF;
+    FeedIconKind icon     = FeedIconKind::Wallet;
 };
 
 struct GasStationInfo {
@@ -261,6 +272,11 @@ public:
     uint64_t                  lastRadioSwitchTick = 0;
     float                     radioSwitchAlpha    = 0.0f;
     float                     radioSwitchHold     = 0.0f;
+    std::atomic<int32_t>      liveRadioHoverIdx{ -1 };
+    float                     radioCarouselPos    = 0.0f;
+    bool                      radioCarouselInit   = false;
+    std::atomic<uint32_t>     pendingFixCarHandle{ 0 };
+    float                     vehStatusAlpha      = 0.0f;
     int32_t                   prevSwitchRadioIdx  = -2;
 
     // Cinematic GTA 6 Wasted (Red) & Busted (Blue) Overlay state machine
@@ -441,9 +457,252 @@ public:
     GTA4::Vec3  nearStationPos   = { 0, 0, 0 };
     bool        isRefueling      = false;
     float       refuelCashAccum  = 0.0f;
+    bool        isRepairing      = false;
+    float       repairCashAccum  = 0.0f;
+    bool        gasServicesOpen  = false;
+    int         gasServiceIdx    = 0;      // 0 = REFILL, 1 = REPAIR
+
+    // Phase 1: Personal Car Trunk Weapon Stash (1 Long Arm + 1 Sidearm) + Real Voice Talk + Witness System
+    std::atomic<bool> nodePromptActiveAtomic{ false };
+    std::atomic<int>  promptMouseDZ{ 0 };
+    int               promptScrollAccum = 0;
+
+    bool        nearCarTrunk         = false;
+    uint32_t    trunkTargetVeh       = 0;
+    GTA4::Vec3  trunkPromptPos       = { 0, 0, 0 };
+    int         trunkMenuIdx         = 0;      // 0 = LONG ARM SLOT, 1 = SIDEARM SLOT, 2 = CLOSE TRUNK
+    uint32_t    trunkLongArmId       = 0;      // 1 specific long gun stashed in trunk (0 = empty)
+    uint32_t    trunkSidearmId       = 0;      // 1 specific sidearm stashed in trunk (0 = empty)
+
+    float       healGlowTimer        = 0.0f;
+    bool        healGlowIsTrauma     = false;
+
+    // Phase 2: Headshot / Armor-Break Reticle Feedback + Store Hold-Up Robberies + Photo Mode
+    bool        killWasHeadshot      = false;
+    float       armorBreakTimer      = 0.0f;
+
+    static constexpr int kNumRobbableStores = 11;
+    float       storeCooldowns[kNumRobbableStores]{};
+    int         activeStoreIdx       = -1;
+    float       storeRobProgress     = 0.0f;
+    bool        storeRobAiming       = false;
+    GTA4::Vec3  activeStorePos       = { 0, 0, 0 };
+
+    bool        photoModeOpen        = false;
+    std::atomic<bool> photoModeAtomic{ false };
+    bool        photoKeyPrevDown     = false;
+    bool        photoUpPrevDown      = false;
+    bool        photoDownPrevDown    = false;
+    bool        photoLeftPrevDown    = false;
+    bool        photoRightPrevDown   = false;
+    bool        photoQPrevDown       = false;
+    bool        photoEPrevDown       = false;
+    bool        photoHidePrevDown    = false;
+    bool        photoResetPrevDown   = false;
+    bool        photoResetCamPrevDown = false;
+    bool        photoSnapPrevDown    = false;
+    bool        photoEscPrevDown     = false;
+    int         photoTabIdx          = 0;      // 0=CAMERA, 1=FILTERS, 2=LIGHTING, 3=FRAME
+    int         photoRowIdx          = 0;      // 0..3 selected row inside current tab
+    int         photoFilterIdx       = 0;      // 0=NATIVE, 1=VICE SUNSET, 2=LIBERTY NOIR, 3=NEON NIGHT, 4=35MM FILM, 5=GOLDEN HOUR
+    float       photoFilterStrength  = 1.0f;   // 0..1
+    float       photoVignette        = 0.25f;  // 0..1
+    float       photoWarmth          = 0.0f;   // -1..+1
+    float       photoExposure        = 0.0f;   // -0.5..+0.5
+    float       photoSkyTint         = 0.0f;   // 0..1
+    float       photoGlow            = 0.0f;   // 0..1
+    float       photoContrastWash    = 0.0f;   // 0..1
+    bool        photoGrid            = false;  // Rule-of-thirds overlay (never saved in screenshot)
+    int         photoAspectIdx       = 0;      // 0=16:9, 1=2.39:1, 2=4:3, 3=1:1
+    int         photoBorderIdx       = 0;      // 0=NONE, 1=THIN WHITE, 2=POLAROID, 3=CINEMA
+    bool        photoHideUi          = false;
+    float       photoShutterFlash    = 0.0f;
+    bool        photoSnapPending     = false;
+    float       photoSavedToastTimer = 0.0f;
+
+    // Free-roaming Photo Mode 3D Camera (driven safely on Script Thread!)
+    uint32_t    photoCamHandle       = 0;
+    bool        photoCamActive       = false;
+    GTA4::Vec3  photoCamPos          = { 0, 0, 0 };
+    float       photoCamPitch        = 0.0f;
+    float       photoCamYaw          = 0.0f;
+    float       photoCamRoll         = 0.0f;
+    float       photoCamFov          = 48.0f;
+    float       photoCamSpeed        = 1.0f;   // 0.1..2.0 (100% default)
+    GTA4::Vec3  photoCamInitPos      = { 0, 0, 0 };
+    float       photoCamInitPitch    = 0.0f;
+    float       photoCamInitYaw      = 0.0f;
+    float       photoCamInitFov      = 48.0f;
+    std::atomic<int> photoMouseDX{ 0 };
+    std::atomic<int> photoMouseDY{ 0 };
+    std::atomic<int> photoMouseDZ{ 0 };
+
+    bool IsPhotoModeOpen() const { return photoModeAtomic.load(std::memory_order_relaxed); }
+
+    void FeedPhotoMouseDelta(int dx, int dy, int dz) {
+        if (dx) photoMouseDX.fetch_add(dx, std::memory_order_relaxed);
+        if (dy) photoMouseDY.fetch_add(dy, std::memory_order_relaxed);
+        if (dz) photoMouseDZ.fetch_add(dz, std::memory_order_relaxed);
+    }
+
+    void ResetPhotoCamera() {
+        photoCamPos   = photoCamInitPos;
+        photoCamPitch = photoCamInitPitch;
+        photoCamYaw   = photoCamInitYaw;
+        photoCamRoll  = 0.0f;
+        photoCamFov   = photoCamInitFov;
+    }
+
+    void ResetPhotoModeDefaults() {
+        photoFilterIdx      = 0;
+        photoFilterStrength = 1.0f;
+        photoVignette       = 0.25f;
+        photoWarmth         = 0.0f;
+        photoExposure       = 0.0f;
+        photoSkyTint        = 0.0f;
+        photoGlow           = 0.0f;
+        photoContrastWash   = 0.0f;
+        photoGrid           = false;
+        photoAspectIdx      = 0;
+        photoBorderIdx      = 0;
+        photoCamSpeed       = 1.0f;
+        ResetPhotoCamera();
+    }
+
+    bool        witnessActive        = false;
+    const void* witnessPtr           = nullptr;
+    GTA4::Vec3  witnessPos           = { 0, 0, 0 };
+    float       witnessTimer         = 0.0f;
+    float       witnessMaxTime       = 7.5f;
+    float       witnessCooldown      = 0.0f;
+
+    bool        interactEPrevDown    = false;
+    bool        interactFPrevDown    = false;
+    bool        promptUpPrevDown     = false;
+    bool        promptDownPrevDown   = false;
+    bool        wheelZPrevDown       = false;
+    bool        wheelXPrevDown       = false;
+    bool        wheelVPrevDown       = false;
+    bool        wheelShowVehStats    = false;
+
+    bool IsNodePromptActive() const {
+        return nodePromptActiveAtomic.load(std::memory_order_relaxed);
+    }
+    void FeedPromptScroll(int dz) {
+        promptMouseDZ.fetch_add(dz, std::memory_order_relaxed);
+    }
+
+    static bool IsLongArmWeapon(uint32_t wid) {
+        switch (wid) {
+            case 10: case 11: case 22: case 23: case 28: // Shotguns
+            case 14: case 15: case 31:                   // Rifles
+            case 16: case 17: case 32:                   // Snipers
+            case 18: case 21:                            // Heavy (RPG / Grenade Launcher)
+                return true;
+            default: return false;
+        }
+    }
+
+    static bool IsSidearmWeapon(uint32_t wid) {
+        switch (wid) {
+            case 7: case 9: case 24: case 27:            // Pistols
+            case 12: case 13: case 29: case 30:          // SMGs
+                return true;
+            default: return false;
+        }
+    }
+
+    static const char* ShortWeaponName(uint32_t wid) {
+        return GetWeaponName(wid);
+    }
+
+    // Synthesizes a clean, soft ascending chime in-memory and plays it asynchronously via winmm!
+    static void PlayHealChimeAsync(bool isTraumaKit) {
+        using PlaySoundAFn = BOOL(WINAPI*)(LPCSTR, HMODULE, DWORD);
+        static PlaySoundAFn fnPlaySound = nullptr;
+        if (!fnPlaySound) {
+            HMODULE hm = LoadLibraryA("winmm.dll");
+            if (hm) fnPlaySound = reinterpret_cast<PlaySoundAFn>(GetProcAddress(hm, "PlaySoundA"));
+        }
+        if (!fnPlaySound) return;
+
+        // 22050 Hz 16-bit mono PCM WAV (0.42s = 9261 samples = ~18.5 KB static buffer, zero heap allocs!)
+        constexpr int kRate = 22050;
+        constexpr int kSamples = 9261;
+        static uint8_t wavBuf[44 + kSamples * 2]{};
+        const uint32_t dataBytes = kSamples * 2;
+        const uint32_t riffSize  = 36 + dataBytes;
+        std::memcpy(wavBuf + 0,  "RIFF", 4);
+        std::memcpy(wavBuf + 4,  &riffSize, 4);
+        std::memcpy(wavBuf + 8,  "WAVEfmt ", 8);
+        uint32_t fmtSize = 16; uint16_t audioFmt = 1, chans = 1, blockAlign = 2, bps = 16;
+        uint32_t sampleRate = kRate, byteRate = kRate * 2;
+        std::memcpy(wavBuf + 16, &fmtSize, 4);
+        std::memcpy(wavBuf + 20, &audioFmt, 2);
+        std::memcpy(wavBuf + 22, &chans, 2);
+        std::memcpy(wavBuf + 24, &sampleRate, 4);
+        std::memcpy(wavBuf + 28, &byteRate, 4);
+        std::memcpy(wavBuf + 32, &blockAlign, 2);
+        std::memcpy(wavBuf + 34, &bps, 2);
+        std::memcpy(wavBuf + 36, "data", 4);
+        std::memcpy(wavBuf + 40, &dataBytes, 4);
+
+        int16_t* pcm = reinterpret_cast<int16_t*>(wavBuf + 44);
+        const float f1 = isTraumaKit ? 523.25f : 587.33f; // C5 / D5
+        const float f2 = isTraumaKit ? 659.25f : 880.00f; // E5 / A5
+        const float f3 = isTraumaKit ? 783.99f : 880.00f; // G5 / A5
+        for (int i = 0; i < kSamples; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(kRate);
+            float s = 0.0f;
+            // Note 1 (0.00 - 0.18s)
+            if (t < 0.22f) {
+                float env = std::min(1.0f, t / 0.015f) * std::exp(-t * 14.0f);
+                s += std::sin(2.0f * UI::kPi * f1 * t) * env * 0.45f;
+            }
+            // Note 2 (0.09 - 0.34s)
+            if (t >= 0.08f && t < 0.38f) {
+                float t2 = t - 0.08f;
+                float env = std::min(1.0f, t2 / 0.015f) * std::exp(-t2 * 10.5f);
+                s += std::sin(2.0f * UI::kPi * f2 * t2) * env * 0.48f;
+            }
+            // Note 3 for Trauma Kit (0.16 - 0.42s)
+            if (isTraumaKit && t >= 0.16f) {
+                float t3 = t - 0.16f;
+                float env = std::min(1.0f, t3 / 0.015f) * std::exp(-t3 * 9.5f);
+                s += std::sin(2.0f * UI::kPi * f3 * t3) * env * 0.48f;
+            }
+            float clamped = std::max(-0.95f, std::min(0.95f, s));
+            pcm[i] = static_cast<int16_t>(clamped * 14000.0f);
+        }
+        // SND_MEMORY (0x4) | SND_ASYNC (0x1) | SND_NODEFAULT (0x2) = 0x7
+        fnPlaySound(reinterpret_cast<LPCSTR>(wavBuf), nullptr, 0x0007u);
+    }
+
+    int ConsumePromptNavStep(bool upTap, bool dnTap) {
+        int step = 0;
+        if (upTap) step = -1;
+        else if (dnTap) step = +1;
+        int dz = promptMouseDZ.exchange(0, std::memory_order_relaxed);
+        if (dz != 0) {
+            promptScrollAccum += dz;
+            if (promptScrollAccum >= 60) {
+                step = -1; // Scroll up = previous node
+                promptScrollAccum = 0;
+            } else if (promptScrollAccum <= -60) {
+                step = +1; // Scroll down = next node
+                promptScrollAccum = 0;
+            }
+        }
+        return step;
+    }
 
     // v11: GTA 6 UI Micro-Polish (Cash Notifications, Kill Flash, NPC Target Prompt, HUD Pulse)
     std::vector<CashDeltaPopup> cashDeltas;
+    bool        pickupTrackInit    = false;
+    float       pickupPollAccum    = 0.0f;
+    bool        pickupOwned[48]{};
+    uint32_t    pickupAmmo[48]{};
+    bool        prevFuelOutStalled = false;
     const void* countedDeadPeds[64]{};
     int         countedDeadHead  = 0;
     float       killFlashTimer   = 0.0f;
@@ -846,7 +1105,6 @@ public:
             case 50: outKind = WorldMap::MarkerKind::Clothing;  return "CLOTHING SHOP";
             case 65: outKind = WorldMap::MarkerKind::Race;      return "STREET RACE";
             case 24: outKind = WorldMap::MarkerKind::Internet;  return "TW@ INTERNET CAFE";
-            case 79:
             case 91: outKind = WorldMap::MarkerKind::CarWash;   return "CAR WASH";
             case 21: outKind = WorldMap::MarkerKind::Food;      return "BURGER SHOT";
             case 57: outKind = WorldMap::MarkerKind::Food;      return "RESTAURANT";
@@ -924,7 +1182,6 @@ public:
                 m.description = "Log onto a TW@ computer terminal to check emails, browse Liberty City sites, and arrange dates.";
                 m.detailLabel = "ACCESS FEE"; m.detailValue = "$1"; m.detailIsCash = true;
                 break;
-            case 79:
             case 91:
                 m.subtitle = "Automated Auto Wash";
                 m.description = "Drive through the spinning brushes to wash away dirt, mud, and grime from your vehicle.";
@@ -1171,7 +1428,7 @@ public:
                 23, 25, 26, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
                 53, 55, 65, 69, 74, 76, 78, 80, 92,
                 29, 59, 75, 50,
-                21, 24, 46, 47, 48, 49, 51, 52, 56, 57, 66, 70, 71, 79, 91,
+                21, 24, 46, 47, 48, 49, 51, 52, 56, 57, 66, 70, 71, 91,
                 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 118, 119
             };
             for (int sp : kMapSprites) {
@@ -1224,9 +1481,8 @@ public:
                                     tmpMarkers.push_back(m);
                                 }
                                 bool isAmbientPoi = (sp == 21 || sp == 24 || sp == 46 || sp == 47 || sp == 48 || sp == 49 ||
-                                                     sp == 51 || sp == 52 || sp == 56 || sp == 57 || sp == 58 || sp == 60 ||
-                                                     sp == 61 || sp == 62 || sp == 66 || sp == 70 || sp == 71 || sp == 79 ||
-                                                     (sp >= 83 && sp <= 91));
+                                                     sp == 51 || sp == 52 || sp == 56 || sp == 57 || sp == 66 || sp == 70 ||
+                                                     sp == 71 || sp == 91);
                                 float compassRange = isAmbientPoi ? 180.0f : 450.0f;
                                 if (isMission || nearWp || dist < compassRange) {
                                     CompassBlip cb{};
@@ -1420,10 +1676,99 @@ public:
         LoadPersonalCarFromIni();
     }
 
-    void ShowToast(const std::string& msg, D3DCOLOR col = UI::RGBA(98, 248, 192, 255), float dur = 3.4f) {
-        actionToastText  = msg;
-        actionToastCol   = col;
-        actionToastTimer = dur;
+    static std::string ToNiceTitleCase(const std::string& raw) {
+        std::string out = raw;
+        bool newWord = true;
+        for (size_t i = 0; i < out.size(); ++i) {
+            unsigned char c = static_cast<unsigned char>(out[i]);
+            if (c == ' ' || c == '-' || c == '/' || c == '(') {
+                newWord = true;
+            } else if (c == '\'') {
+                newWord = false;
+            } else {
+                if (newWord) {
+                    out[i] = static_cast<char>(std::toupper(c));
+                    newWord = false;
+                } else {
+                    out[i] = static_cast<char>(std::tolower(c));
+                }
+            }
+        }
+        // Preserve iconic short acronyms & model codes cleanly
+        auto fixToken = [&](const char* low, const char* up) {
+            size_t pos = 0;
+            std::string l(low), u(up);
+            while ((pos = out.find(l, pos)) != std::string::npos) {
+                out.replace(pos, l.size(), u);
+                pos += u.size();
+            }
+        };
+        fixToken("Ak-47", "AK-47");
+        fixToken("Rpg",   "RPG");
+        fixToken("Smg",   "SMG");
+        fixToken("Lcpd",  "LCPD");
+        fixToken("Gps",   "GPS");
+        fixToken("Es9",   "ES9");
+        fixToken("Es18",  "ES18");
+        fixToken("Vf5",   "VF5");
+        fixToken("Glr40", "GLR40");
+        fixToken("Dsg",   "DSG");
+        fixToken("Adb",   "ADB");
+        fixToken("Pd-90", "PD-90");
+        fixToken("M350",  "M350");
+        fixToken("Drx",   "DRX");
+        fixToken("C4",    "C4");
+        fixToken("Sm-69", "SM-69");
+        return out;
+    }
+
+    static const char* GetAmmoPickupLabel(uint32_t wid) {
+        switch (wid) {
+            case 4:  return "+ Grenades";
+            case 5:  return "+ Molotovs";
+            case 25: return "+ Pipe Bombs";
+            case 33: return "+ Sticky Bombs";
+            case 7: case 9: case 24: case 27: return "+ Pistol Ammo";
+            case 10: case 11: case 22: case 23: case 28: return "+ Shotgun Ammo";
+            case 12: case 13: case 29: case 30: return "+ SMG Ammo";
+            case 14: case 15: case 31: return "+ Rifle Ammo";
+            case 16: case 17: case 32: return "+ Sniper Ammo";
+            case 18: return "+ RPG Ammo";
+            case 21: return "+ Grenade Launcher Ammo";
+            default: return "+ Ammo";
+        }
+    }
+
+    static std::string NormalizeAlertCase(const std::string& raw) {
+        // If caller passed an ALL-CAPS legacy string (no lowercase letters), convert to clean sentence/title case!
+        bool hasLower = false, hasUpper = false;
+        for (unsigned char c : raw) {
+            if (c >= 'a' && c <= 'z') { hasLower = true; break; }
+            if (c >= 'A' && c <= 'Z') hasUpper = true;
+        }
+        if (hasLower || !hasUpper) return raw;
+        return ToNiceTitleCase(raw);
+    }
+
+    void ShowToast(const std::string& rawMsg, D3DCOLOR col = UI::RGBA(248, 250, 255, 255),
+                   float dur = 3.2f, FeedIconKind icon = FeedIconKind::None) {
+        if (rawMsg.empty()) return;
+        std::string msg = NormalizeAlertCase(rawMsg);
+        // Deduplicate identical back-to-back alerts
+        if (!cashDeltas.empty() && cashDeltas.back().icon == icon && cashDeltas.back().text == msg) {
+            cashDeltas.back().timer    = dur;
+            cashDeltas.back().duration = dur;
+            return;
+        }
+        if (cashDeltas.size() >= 7) cashDeltas.erase(cashDeltas.begin());
+        CashDeltaPopup p{};
+        p.delta    = 0;
+        p.timer    = dur;
+        p.duration = dur;
+        p.text     = std::move(msg);
+        p.color    = col;
+        p.icon     = icon;
+        cashDeltas.push_back(std::move(p));
     }
 
     void LoadPersonalCarFromIni() {
@@ -1795,9 +2140,12 @@ public:
         return true;
     }
 
-    void OnRadioSwitcherVisible() {
+    void OnRadioSwitcherVisible(int32_t hoverIdx = -1) {
         lastRadioSwitchTick = renderTick;
-        radioSwitchHold     = 0.45f;
+        radioSwitchHold     = 0.55f;
+        if (hoverIdx >= 0) {
+            liveRadioHoverIdx.store(hoverIdx, std::memory_order_relaxed);
+        }
     }
 
     void OnCapturePlayerArrowAngle(float angleRad) {
@@ -2443,7 +2791,6 @@ public:
             case 50: outTag = "C";  outBg = UI::RGBA(175, 145, 245, 220); outFg = UI::RGBA(16, 18, 24, 255); outMission = false; return true;
             case 65: outTag = "R";  outBg = UI::RGBA(245, 210, 75, 235);  outFg = UI::RGBA(16, 18, 24, 255); outMission = true;  return true;
             case 24: outTag = "@";  outBg = UI::RGBA(86, 208, 232, 230);  outFg = UI::RGBA(14, 18, 24, 255); outMission = false; return true;
-            case 79:
             case 91: outTag = "W";  outBg = UI::RGBA(96, 212, 244, 230);  outFg = UI::RGBA(14, 18, 24, 255); outMission = false; return true;
             case 21:
             case 57: outTag = "F";  outBg = UI::RGBA(252, 152, 92, 230);  outFg = UI::RGBA(16, 18, 24, 255); outMission = false; return true;
@@ -2637,6 +2984,7 @@ public:
 
         bool foundEquipped = false;
         auto checkAdd = [&](int slot, uint32_t wid) {
+            if (cfg.enableTrunkStash && wid != 0 && (wid == trunkLongArmId || wid == trunkSidearmId)) return; // Exact weapon stashed in car trunk!
             bool has = (wid == 0) || (state.weaponId == wid);
             if (!has && natives.hasCharGotWeapon) {
                 has = natives.Invoke<uint32_t>(natives.hasCharGotWeapon, ped, wid) != 0;
@@ -2949,8 +3297,13 @@ public:
             if (cfg.showCashDeltas) {
                 int32_t diff = cash - lastCash;
                 if (diff != 0) {
-                    if (cashDeltas.size() >= 6) cashDeltas.erase(cashDeltas.begin());
-                    cashDeltas.push_back({ diff, 2.6f, 2.6f });
+                    if (cashDeltas.size() >= 7) cashDeltas.erase(cashDeltas.begin());
+                    CashDeltaPopup p{};
+                    p.delta    = diff;
+                    p.timer    = 2.8f;
+                    p.duration = 2.8f;
+                    p.icon     = FeedIconKind::Wallet;
+                    cashDeltas.push_back(std::move(p));
                 }
             }
         }
@@ -3061,6 +3414,44 @@ public:
             natives.InvokeVoid(natives.getCurrentCharWeapon, ped, &wep);
             state.weaponId = wep;
             QueryAccurateAmmoUnsafe(ped, wep, state.ammoTotal, state.ammoClip);
+        }
+
+        // Track Weapon & Ammo Pickups cleanly (~2 Hz) -> GTA 6 right-side plain-text feed!
+        pickupPollAccum += dt;
+        if (pickupPollAccum >= 0.50f && natives.hasCharGotWeapon) {
+            pickupPollAccum = 0.0f;
+            static const uint32_t kTrackWeps[] = {
+                1, 2, 3, 4, 5, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+                21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33
+            };
+            bool curOwned[48]{};
+            uint32_t curAmmo[48]{};
+            for (uint32_t w : kTrackWeps) {
+                if (natives.Invoke<uint32_t>(natives.hasCharGotWeapon, ped, w) != 0) {
+                    curOwned[w] = true;
+                    uint32_t am = 0;
+                    if (!IsMeleeWeapon(w) && natives.getAmmoInCharWeapon) {
+                        natives.InvokeVoid(natives.getAmmoInCharWeapon, ped, w, &am);
+                    }
+                    curAmmo[w] = am;
+                }
+            }
+            if (pickupTrackInit) {
+                for (uint32_t w : kTrackWeps) {
+                    if (!curOwned[w]) continue;
+                    if (!pickupOwned[w]) {
+                        ShowToast("+ Picked up " + ToNiceTitleCase(GetWeaponName(w)),
+                            UI::RGBA(248, 250, 255, 255), 3.0f, FeedIconKind::None);
+                    } else if (!IsMeleeWeapon(w) && curAmmo[w] > pickupAmmo[w]) {
+                        ShowToast(GetAmmoPickupLabel(w),
+                            UI::RGBA(248, 250, 255, 255), 2.8f, FeedIconKind::None);
+                    }
+                }
+            } else {
+                pickupTrackInit = true;
+            }
+            std::memcpy(pickupOwned, curOwned, sizeof(curOwned));
+            std::memcpy(pickupAmmo,  curAmmo,  sizeof(curAmmo));
         }
 
         state.hasWaypoint = false;
@@ -3217,7 +3608,7 @@ public:
                     uint32_t newWanted = (state.wantedLevel > 1) ? (state.wantedLevel - 1) : 0;
                     pendingWantedLevel.store(static_cast<int>(newWanted), std::memory_order_relaxed);
                     vehSwapCooldown   = 15.0f;
-                    vehSwapToastTimer = 4.2f;
+                    ShowToast("Vehicle Swapped | Heat Reduced", UI::RGBA(248, 250, 255, 255), 3.4f);
                 }
             }
         }
@@ -3248,9 +3639,11 @@ public:
 
     void UpdateFuelSystemUnsafe(float dt, uint32_t playerId) {
         isRefueling    = false;
+        isRepairing    = false;
         fuelOutStalled = false;
         if (!cfg.enableFuelSystem || !state.inVehicle || currentVehHandle == 0) {
             nearGasStation   = false;
+            gasServicesOpen  = false;
             gasPumpPollAccum = 0.3f;
             return;
         }
@@ -3296,36 +3689,72 @@ public:
             nearGasStation = foundPump;
         }
 
-        // Refuel while stopped/rolling slowly at a gas pump and holding E
-        if (nearGasStation && state.speedMs < 5.5f && fuel < 0.995f) {
+        // GTA 6 Gas Station SERVICES: collapsed "[E] : SERVICES" -> expanded vertical nodes "REFILL" / "REPAIR"!
+        if (nearGasStation && state.speedMs < 5.5f) {
             HWND fg = GetForegroundWindow();
             DWORD fgPid = 0;
             if (fg) GetWindowThreadProcessId(fg, &fgPid);
             bool focused = (fgPid == GetCurrentProcessId());
-            if (focused && (GetAsyncKeyState(cfg.refuelKey) & 0x8000) != 0 && !wheelOpen) {
-                isRefueling = true;
-                float addFuel = 0.28f * dt;
-                float actualAdd = std::min(addFuel, 1.0f - fuel);
-                fuel = Clamp01(fuel + actualAdd);
-                // Half price: ~$90 for a full tank ($0.90 per 1%)
-                refuelCashAccum += actualAdd * 90.0f;
-                int32_t wholeCost = static_cast<int32_t>(refuelCashAccum);
-                if (wholeCost >= 1) {
-                    refuelCashAccum -= static_cast<float>(wholeCost);
-                    if (natives.addScore && state.cash >= wholeCost) {
-                        natives.InvokeVoid(natives.addScore, playerId, -wholeCost);
+            if (focused && !wheelOpen && !worldMap.isOpen) {
+                bool eDown  = (GetAsyncKeyState(cfg.refuelKey) & 0x8000) != 0;
+                bool upDown = ((GetAsyncKeyState(VK_UP) & 0x8000) != 0) || ((GetAsyncKeyState('Q') & 0x8000) != 0);
+                bool dnDown = ((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) || ((GetAsyncKeyState('R') & 0x8000) != 0);
+                bool eTap   = eDown && !interactEPrevDown;
+                bool upTap  = upDown && !promptUpPrevDown;
+                bool dnTap  = dnDown && !promptDownPrevDown;
+                interactEPrevDown  = eDown;
+                promptUpPrevDown   = upDown;
+                promptDownPrevDown = dnDown;
+
+                if (!gasServicesOpen) {
+                    if (eTap) {
+                        gasServicesOpen = true;
+                        gasServiceIdx = (fuel < 0.995f) ? 0 : 1;
+                        promptMouseDZ.store(0, std::memory_order_relaxed);
+                        promptScrollAccum = 0;
+                    }
+                } else {
+                    int nav = ConsumePromptNavStep(upTap, dnTap);
+                    if (nav != 0) gasServiceIdx = (gasServiceIdx + 2 + nav) % 2;
+
+                    if (gasServiceIdx == 1 && eTap) {
+                        // One-Tap Full Pay 'N' Spray Repair (restores body deformation, engine, doors & dirt!)
+                        float worstHp = std::min(state.engineHealthNorm, state.bodyHealthNorm);
+                        if (worstHp < 0.995f) {
+                            int32_t repairFee = std::max<int32_t>(50, static_cast<int32_t>(std::round((1.0f - worstHp) * 180.0f)));
+                            if (state.cash >= repairFee) {
+                                if (natives.addScore) natives.InvokeVoid(natives.addScore, playerId, -repairFee);
+                                pendingFixCarHandle.store(currentVehHandle, std::memory_order_relaxed);
+                                PlayHealChimeAsync(false);
+                                char rBuf[64]{};
+                                std::snprintf(rBuf, sizeof(rBuf), "VEHICLE REPAIRED (-$%d)", repairFee);
+                                ShowToast(rBuf, UI::RGBA(98, 248, 192, 255), 2.8f);
+                                gasServicesOpen = false;
+                            } else {
+                                ShowToast("NOT ENOUGH CASH FOR REPAIR", UI::RGBA(248, 92, 112, 255), 2.4f);
+                            }
+                        } else {
+                            ShowToast("VEHICLE ALREADY AT 100%", UI::RGBA(185, 200, 215, 255), 2.0f);
+                        }
+                    } else if (eDown && !eTap && gasServiceIdx == 0 && fuel < 0.995f) {
+                        // Separate REFILL service ONLY
+                        isRefueling = true;
+                        float addFuel = 0.28f * dt;
+                        float actualAdd = std::min(addFuel, 1.0f - fuel);
+                        fuel = Clamp01(fuel + actualAdd);
+                        refuelCashAccum += actualAdd * 90.0f;
+                        int32_t wholeCost = static_cast<int32_t>(refuelCashAccum);
+                        if (wholeCost >= 1) {
+                            refuelCashAccum -= static_cast<float>(wholeCost);
+                            if (natives.addScore && state.cash >= wholeCost) {
+                                natives.InvokeVoid(natives.addScore, playerId, -wholeCost);
+                            }
+                        }
                     }
                 }
-                // Slight tune-up / repair while refueling at a gas station!
-                if (natives.setEngineHealth && state.engineHealthNorm < 0.999f) {
-                    float newEng = std::min(1000.0f, state.engineHealthNorm * 1000.0f + 95.0f * dt);
-                    natives.InvokeVoid(natives.setEngineHealth, currentVehHandle, newEng);
-                }
-                if (natives.setCarHealth && state.bodyHealthNorm < 0.999f) {
-                    uint32_t newBody = std::min<uint32_t>(1000u, static_cast<uint32_t>(state.bodyHealthNorm * 1000.0f + 80.0f * dt));
-                    natives.InvokeVoid(natives.setCarHealth, currentVehHandle, newBody);
-                }
             }
+        } else {
+            gasServicesOpen = false;
         }
 
         // Fuel consumption (balanced: ~8-10 min of active driving per full tank at 1.0x)
@@ -3336,10 +3765,16 @@ public:
 
         // Stall engine cleanly at 0% fuel
         if (fuel <= 0.001f) {
-            fuelOutStalled = true;
+            if (!prevFuelOutStalled) {
+                ShowToast("Out of Fuel", UI::RGBA(255, 198, 204, 255), 3.4f);
+            }
+            fuelOutStalled     = true;
+            prevFuelOutStalled = true;
             if (natives.setCarEngineOn) {
                 natives.InvokeVoid(natives.setCarEngineOn, currentVehHandle, 0, 1);
             }
+        } else {
+            prevFuelOutStalled = false;
         }
 
         currentFuelNorm = fuel;
@@ -3407,19 +3842,21 @@ public:
             }
         }
 
-        // Poll CPedPool for Kill Confirmation Flash + Out-of-Combat Focus Scanner + RMB NPC Target Prompt
+        // Poll CPedPool for Kill Confirmation Flash + Out-of-Combat Focus Scanner + RMB NPC Target Prompt + Active Witness
+        // IMPORTANT: Only scan living peds (collectScanner) when Scanner, RMB-NPC, or an ACTIVE Witness actually needs it!
         bool rmbHeldOnFoot = focused && !state.inVehicle && !wheelOpen && ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
         bool needScanner   = cfg.enableFocus && focusActive && !focusInCombat;
         bool needNpcCheck  = cfg.showNpcPrompt && rmbHeldOnFoot;
+        bool needWitness   = cfg.enableWitnessSystem && witnessActive;
         pedScanAccum += dt;
-        if ((cfg.showKillMarker || needScanner || needNpcCheck) && pedScanAccum >= ((needScanner || needNpcCheck) ? 0.05f : 0.10f)) {
+        if ((cfg.showKillMarker || needScanner || needNpcCheck || needWitness) && pedScanAccum >= ((needScanner || needNpcCheck || witnessActive) ? 0.08f : 0.16f)) {
             pedScanAccum = 0.0f;
             const void* killedPtrs[8]{};
             int killedCount = 0;
             int scanCount   = 0;
             GTA4::ScannedPedInfo tmpPeds[24]{};
             natives.ScanPedPoolSEH(ped, state.pos,
-                cfg.showKillMarker || cfg.enableFocus, needScanner || needNpcCheck,
+                cfg.showKillMarker || cfg.enableFocus || cfg.enableWitnessSystem, needScanner || needNpcCheck || needWitness,
                 copPedHashes, 10,
                 killedPtrs, 8, killedCount,
                 tmpPeds, 24, scanCount);
@@ -3431,24 +3868,48 @@ public:
                 scannedPedCount = 0;
             }
 
-            // Check if holding RMB near a living NPC roughly in front of the camera (within 11m & 45 deg cone)
+            // Track active Witness live position (or clear if witness was killed/escaped)
+            if (witnessActive) {
+                bool foundW = false;
+                for (int i = 0; i < scanCount; ++i) {
+                    if (tmpPeds[i].ptr == witnessPtr) {
+                        witnessPos = tmpPeds[i].pos;
+                        foundW = true;
+                        break;
+                    }
+                }
+                if (!foundW) {
+                    witnessActive = false;
+                    witnessPtr = nullptr;
+                    ShowToast("Stopped Witness", UI::RGBA(248, 250, 255, 255), 3.0f);
+                }
+            }
+
+            // Check if holding RMB near a living ON-FOOT NPC roughly in front of the camera (skip peds in cars!)
             if (needNpcCheck) {
                 float bestScore = 999.0f;
                 bool  foundNpc  = false;
                 bool  foundCop  = false;
+                int   bestNpcIdx = -1;
                 for (int i = 0; i < scanCount; ++i) {
-                    if (tmpPeds[i].dist > 11.0f) continue;
+                    if (tmpPeds[i].dist > 10.5f) continue;
                     float dx = tmpPeds[i].pos.x - state.pos.x;
                     float dy = tmpPeds[i].pos.y - state.pos.y;
                     float bear = NormalizeDeg(std::atan2(dx, dy) * (180.0f / UI::kPi));
                     float ang  = std::fabs(AngleDeltaDeg(bear, state.headingDeg));
-                    if (ang <= 48.0f) {
+                    if (ang <= 45.0f) {
                         float score = tmpPeds[i].dist + ang * 0.12f;
                         if (score < bestScore) {
-                            bestScore = score;
-                            foundNpc  = true;
-                            foundCop  = tmpPeds[i].isCop;
+                            bestScore  = score;
+                            bestNpcIdx = i;
                         }
+                    }
+                }
+                if (bestNpcIdx >= 0) {
+                    bool pedInCar = (natives.isCharInAnyCar && natives.Invoke<uint32_t>(natives.isCharInAnyCar, tmpPeds[bestNpcIdx].handle) != 0);
+                    if (!pedInCar) {
+                        foundNpc = true;
+                        foundCop = tmpPeds[bestNpcIdx].isCop;
                     }
                 }
                 npcTargetActive = foundNpc;
@@ -3458,6 +3919,7 @@ public:
                 npcTargetIsCop  = false;
             }
 
+            bool freshKill = false;
             for (int k = 0; k < killedCount; ++k) {
                 const void* ptr = killedPtrs[k];
                 bool seen = false;
@@ -3467,18 +3929,255 @@ public:
                 if (!seen) {
                     countedDeadPeds[countedDeadHead] = ptr;
                     countedDeadHead = (countedDeadHead + 1) & 63;
-                    if (cfg.showKillMarker) killFlashTimer = 0.30f;
+                    freshKill = true;
+                    bool isFirearm = (state.weaponId != 0 && !IsMeleeWeapon(state.weaponId) && state.weaponId != 4 && state.weaponId != 5 && state.weaponId != 25 && state.weaponId != 33 && state.weaponId != 46);
+                    bool isSniper  = (state.weaponId == 16 || state.weaponId == 17 || state.weaponId == 32);
+                    killWasHeadshot = isFirearm && (isSniper || aiming);
+                    if (cfg.showKillMarker) killFlashTimer = killWasHeadshot ? 0.36f : 0.30f;
+                    if (state.wantedLevel >= 3 && isFirearm) armorBreakTimer = 0.42f;
                     // GTA 6 Focus reward on kill (+18% Focus!)
                     if (cfg.enableFocus) {
                         focusNorm  = std::min(1.0f, focusNorm + 0.18f);
                         focusTimer = 4.5f;
                     }
+                    if (witnessActive && ptr == witnessPtr) {
+                        witnessActive = false;
+                        witnessPtr = nullptr;
+                        ShowToast("Stopped Witness", UI::RGBA(248, 250, 255, 255), 3.0f);
+                    }
+                }
+            }
+
+            // Spawn a live Witness if a street kill happens with 0 wanted stars (only scan peds on the exact frame a kill occurs!)
+            if (freshKill && cfg.enableWitnessSystem && !witnessActive && state.wantedLevel == 0 && witnessCooldown <= 0.0f) {
+                if (scanCount == 0) {
+                    int dummyKills = 0;
+                    natives.ScanPedPoolSEH(ped, state.pos, false, true, copPedHashes, 10, nullptr, 0, dummyKills, tmpPeds, 24, scanCount);
+                }
+                float bestD = 28.0f;
+                int bestW = -1;
+                for (int i = 0; i < scanCount; ++i) {
+                    if (tmpPeds[i].isCop || tmpPeds[i].inCar || tmpPeds[i].dist < 3.0f || tmpPeds[i].dist > bestD) continue;
+                    bestD = tmpPeds[i].dist;
+                    bestW = i;
+                }
+                if (bestW >= 0) {
+                    witnessActive   = true;
+                    witnessPtr      = tmpPeds[bestW].ptr;
+                    witnessPos      = tmpPeds[bestW].pos;
+                    witnessMaxTime  = 7.5f;
+                    witnessTimer    = witnessMaxTime;
+                    witnessCooldown = 25.0f;
                 }
             }
         } else {
             if (!needScanner) scannedPedCount = 0;
             if (!needNpcCheck) { npcTargetActive = false; npcTargetIsCop = false; }
         }
+
+        // Update Heal Glow, Armor-Break, Store Robberies, Witness countdown, and Personal Car Trunk Stash (on foot)
+        if (healGlowTimer > 0.0f)   healGlowTimer   = std::max(0.0f, healGlowTimer - dt);
+        if (armorBreakTimer > 0.0f) armorBreakTimer = std::max(0.0f, armorBreakTimer - dt);
+        if (witnessCooldown > 0.0f) witnessCooldown = std::max(0.0f, witnessCooldown - dt);
+        for (int sIdx = 0; sIdx < kNumRobbableStores; ++sIdx) {
+            if (storeCooldowns[sIdx] > 0.0f) storeCooldowns[sIdx] = std::max(0.0f, storeCooldowns[sIdx] - dt);
+        }
+
+        // Phase 2: Store & Diner Hold-Up Robberies (zero native overhead unless inside a shop aiming a firearm!)
+        activeStoreIdx = -1;
+        storeRobAiming = false;
+        if (cfg.enableStoreRobbery && focused && !state.inVehicle && !wheelOpen && !worldMap.isOpen && !photoModeOpen) {
+            struct RobStore { float x, y, z; const char* name; int32_t minCash, maxCash; };
+            static const RobStore kStores[kNumRobbableStores] = {
+                {  -159.0f,   273.0f, 15.0f, "BURGER SHOT",     210, 380 }, // Star Junction
+                {  1228.0f,   474.0f, 29.0f, "BURGER SHOT",     185, 340 }, // Beechwood City
+                {  -328.0f,  1576.0f, 21.0f, "BURGER SHOT",     195, 350 }, // Northwood
+                { -1181.0f,  1130.0f, 19.0f, "BURGER SHOT",     190, 345 }, // Leftwood
+                {  -164.0f,   119.0f, 15.0f, "CLUCKIN' BELL",   220, 410 }, // Star Junction
+                {   903.0f,  -499.0f, 16.0f, "69TH ST. DINER",  180, 320 }, // Hove Beach
+                {   877.0f,  -416.0f, 16.0f, "RUSSIAN SHOP",    240, 420 }, // Hove Beach
+                {  -118.0f,   942.0f, 15.0f, "MODO BOUTIQUE",   280, 460 }, // North Holland
+                {   -90.0f,   765.0f, 15.0f, "PERSEUS",         320, 520 }, // Middle Park East
+                {  1075.0f,  -460.0f, 16.0f, "TW@ INTERNET",    160, 290 }, // Outlook
+                {  -579.0f,   757.0f, 15.0f, "TW@ INTERNET",    175, 310 }  // Northwood / Varsity
+            };
+            bool hasGun = (state.weaponId != 0 && !IsMeleeWeapon(state.weaponId) && state.weaponId != 46);
+            if (hasGun) {
+                for (int si = 0; si < kNumRobbableStores; ++si) {
+                    if (storeCooldowns[si] > 0.0f) continue;
+                    float dx = state.pos.x - kStores[si].x;
+                    float dy = state.pos.y - kStores[si].y;
+                    float dz = std::fabs(state.pos.z - kStores[si].z);
+                    if ((dx * dx + dy * dy) < (14.0f * 14.0f) && dz < 4.5f) {
+                        activeStoreIdx = si;
+                        activeStorePos = { kStores[si].x, kStores[si].y, kStores[si].z + 1.1f };
+                        if (aiming) {
+                            storeRobAiming = true;
+                            storeRobProgress = Clamp01(storeRobProgress + dt / 3.2f);
+                            if (storeRobProgress >= 0.999f) {
+                                storeRobProgress = 0.0f;
+                                storeCooldowns[si] = 180.0f;
+                                int32_t span = std::max<int32_t>(1, kStores[si].maxCash - kStores[si].minCash);
+                                int32_t loot = kStores[si].minCash + static_cast<int32_t>((static_cast<uint32_t>(elapsedSec * 97.0f)) % static_cast<uint32_t>(span));
+                                uint32_t pidNow = natives.getPlayerId ? natives.Invoke<uint32_t>(natives.getPlayerId) : 0u;
+                                if (natives.addScore) natives.InvokeVoid(natives.addScore, pidNow, loot);
+                                pendingWantedLevel.store(std::max<int>(2, static_cast<int>(state.wantedLevel)), std::memory_order_relaxed);
+                                PlayHealChimeAsync(true);
+                                char rBuf[64]{};
+                                std::snprintf(rBuf, sizeof(rBuf), "%s ROBBED (+$%d)", kStores[si].name, loot);
+                                ShowToast(rBuf, UI::RGBA(116, 248, 178, 255), 3.6f);
+                                activeStoreIdx = -1;
+                            }
+                        } else {
+                            storeRobProgress = std::max(0.0f, storeRobProgress - dt * 0.6f);
+                        }
+                        break;
+                    }
+                }
+            }
+            if (activeStoreIdx < 0) storeRobProgress = 0.0f;
+        } else {
+            storeRobProgress = 0.0f;
+        }
+        if (witnessActive) {
+            if (state.wantedLevel > 0) {
+                witnessActive = false;
+                witnessPtr = nullptr;
+            } else {
+                witnessTimer -= dt;
+                if (witnessTimer <= 0.0f) {
+                    witnessActive = false;
+                    witnessPtr = nullptr;
+                    pendingWantedLevel.store(1, std::memory_order_relaxed);
+                    ShowToast("WITNESS REPORTED CRIME TO LCPD", UI::RGBA(255, 102, 118, 255), 3.4f);
+                }
+            }
+        }
+
+        nearCarTrunk   = false;
+        trunkTargetVeh = 0;
+        if (focused && !state.inVehicle && !wheelOpen && !worldMap.isOpen) {
+            bool eDown  = (GetAsyncKeyState(cfg.refuelKey) & 0x8000) != 0;
+            bool fDown  = (GetAsyncKeyState('F') & 0x8000) != 0;
+            bool upDown = ((GetAsyncKeyState(VK_UP) & 0x8000) != 0) || ((GetAsyncKeyState('Q') & 0x8000) != 0);
+            bool dnDown = ((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) || ((GetAsyncKeyState('R') & 0x8000) != 0);
+            bool eTap   = eDown && !interactEPrevDown;
+            bool fTap   = fDown && !interactFPrevDown;
+            bool upTap  = upDown && !promptUpPrevDown;
+            bool dnTap  = dnDown && !promptDownPrevDown;
+            interactEPrevDown  = eDown;
+            interactFPrevDown  = fDown;
+            promptUpPrevDown   = upDown;
+            promptDownPrevDown = dnDown;
+
+            // 1) Intimidate Witness with [E] when within 6.5m!
+            if (witnessActive) {
+                float wd = std::hypot(witnessPos.x - state.pos.x, witnessPos.y - state.pos.y);
+                if (wd <= 6.5f && eTap) {
+                    witnessActive = false;
+                    witnessPtr = nullptr;
+                    ShowToast("Stopped Witness", UI::RGBA(248, 250, 255, 255), 3.0f);
+                    eTap = false;
+                }
+            }
+
+            // 2) Personal Car Trunk Weapon Stash — 1 Specific Long Arm + 1 Specific Sidearm!
+            //    Throttle vehicle coordinate queries to ~6 Hz to avoid render-thread native spam!
+            static float      s_trunkPollAccum = 0.20f;
+            static uint32_t   s_trunkCandVeh   = 0;
+            static GTA4::Vec3 s_trunkRear      = { 0, 0, 0 };
+            static float      s_trunkVehZ      = 0.0f;
+            s_trunkPollAccum += dt;
+            if (cfg.enableTrunkStash && !npcTargetActive) {
+                if (s_trunkPollAccum >= 0.15f) {
+                    s_trunkPollAccum = 0.0f;
+                    s_trunkCandVeh = (personalVehHandle != 0 && (!natives.doesVehicleExist || natives.Invoke<uint32_t>(natives.doesVehicleExist, personalVehHandle) != 0))
+                        ? personalVehHandle
+                        : ((lastDrivenVehHandle != 0 && (!natives.doesVehicleExist || natives.Invoke<uint32_t>(natives.doesVehicleExist, lastDrivenVehHandle) != 0)) ? lastDrivenVehHandle : 0);
+                    if (s_trunkCandVeh != 0 && natives.getCarCoordinates && natives.getCarHeading) {
+                        float vx = 0.0f, vy = 0.0f, vz = 0.0f, ch = 0.0f;
+                        natives.InvokeVoid(natives.getCarCoordinates, s_trunkCandVeh, &vx, &vy, &vz);
+                        natives.InvokeVoid(natives.getCarHeading, s_trunkCandVeh, &ch);
+                        float rad = ch * (UI::kPi / 180.0f);
+                        float fx = -std::sin(rad), fy = std::cos(rad);
+                        s_trunkRear = { vx - fx * 2.3f, vy - fy * 2.3f, vz + 0.65f };
+                        s_trunkVehZ = vz;
+                    }
+                }
+                uint32_t candVeh = s_trunkCandVeh;
+                if (candVeh != 0) {
+                    GTA4::Vec3 rear = s_trunkRear;
+                    float dTrunk = std::hypot(state.pos.x - rear.x, state.pos.y - rear.y);
+                    if (dTrunk <= 3.1f && std::fabs(state.pos.z - s_trunkVehZ) < 2.2f) {
+                        nearCarTrunk   = true;
+                        trunkTargetVeh = candVeh;
+                        trunkPromptPos = rear;
+                        if (!lastVehTrunkOpen) {
+                            if (eTap) {
+                                lastVehTrunkOpen = true;
+                                trunkMenuIdx = 0;
+                                promptMouseDZ.store(0, std::memory_order_relaxed);
+                                promptScrollAccum = 0;
+                                if (natives.openCarDoor) natives.InvokeVoid(natives.openCarDoor, candVeh, 5);
+                            }
+                        } else {
+                            int nav = ConsumePromptNavStep(upTap, dnTap);
+                            if (nav != 0) trunkMenuIdx = (trunkMenuIdx + 3 + nav) % 3;
+                            if (eTap) {
+                                if (trunkMenuIdx == 0) {
+                                    // LONG ARM SLOT (max 1 specific long gun!)
+                                    bool holdingLong = IsLongArmWeapon(state.weaponId);
+                                    if (trunkLongArmId == 0 && holdingLong) {
+                                        trunkLongArmId = state.weaponId;
+                                        if (natives.setCurrentCharWeapon) natives.InvokeVoid(natives.setCurrentCharWeapon, ped, 0u, 1);
+                                        ShowToast(std::string("STASHED ") + ShortWeaponName(trunkLongArmId) + " IN TRUNK", UI::RGBA(110, 188, 252, 255), 2.6f);
+                                    } else if (trunkLongArmId != 0 && holdingLong && state.weaponId != trunkLongArmId) {
+                                        uint32_t takeId = trunkLongArmId;
+                                        trunkLongArmId = state.weaponId;
+                                        if (natives.setCurrentCharWeapon) natives.InvokeVoid(natives.setCurrentCharWeapon, ped, takeId, 1);
+                                        ShowToast(std::string("SWAPPED FOR ") + ShortWeaponName(takeId), UI::RGBA(116, 236, 148, 255), 2.6f);
+                                    } else if (trunkLongArmId != 0) {
+                                        uint32_t takeId = trunkLongArmId;
+                                        trunkLongArmId = 0;
+                                        if (natives.setCurrentCharWeapon) natives.InvokeVoid(natives.setCurrentCharWeapon, ped, takeId, 1);
+                                        ShowToast(std::string("EQUIPPED ") + ShortWeaponName(takeId), UI::RGBA(116, 236, 148, 255), 2.6f);
+                                    } else {
+                                        ShowToast("HOLD A RIFLE, SHOTGUN OR SNIPER TO STASH", UI::RGBA(252, 196, 78, 255), 2.6f);
+                                    }
+                                } else if (trunkMenuIdx == 1) {
+                                    // SIDEARM SLOT (max 1 specific sidearm!)
+                                    bool holdingSide = IsSidearmWeapon(state.weaponId);
+                                    if (trunkSidearmId == 0 && holdingSide) {
+                                        trunkSidearmId = state.weaponId;
+                                        if (natives.setCurrentCharWeapon) natives.InvokeVoid(natives.setCurrentCharWeapon, ped, 0u, 1);
+                                        ShowToast(std::string("STASHED ") + ShortWeaponName(trunkSidearmId) + " IN TRUNK", UI::RGBA(110, 188, 252, 255), 2.6f);
+                                    } else if (trunkSidearmId != 0 && holdingSide && state.weaponId != trunkSidearmId) {
+                                        uint32_t takeId = trunkSidearmId;
+                                        trunkSidearmId = state.weaponId;
+                                        if (natives.setCurrentCharWeapon) natives.InvokeVoid(natives.setCurrentCharWeapon, ped, takeId, 1);
+                                        ShowToast(std::string("SWAPPED FOR ") + ShortWeaponName(takeId), UI::RGBA(116, 236, 148, 255), 2.6f);
+                                    } else if (trunkSidearmId != 0) {
+                                        uint32_t takeId = trunkSidearmId;
+                                        trunkSidearmId = 0;
+                                        if (natives.setCurrentCharWeapon) natives.InvokeVoid(natives.setCurrentCharWeapon, ped, takeId, 1);
+                                        ShowToast(std::string("EQUIPPED ") + ShortWeaponName(takeId), UI::RGBA(116, 236, 148, 255), 2.6f);
+                                    } else {
+                                        ShowToast("HOLD A PISTOL OR SMG TO STASH", UI::RGBA(252, 196, 78, 255), 2.6f);
+                                    }
+                                } else {
+                                    lastVehTrunkOpen = false;
+                                    if (natives.shutCarDoor) natives.InvokeVoid(natives.shutCarDoor, candVeh, 5);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        bool anyNodeMenu = (!wheelOpen && !worldMap.isOpen) &&
+                           ((cfg.enableFuelSystem && state.inVehicle && nearGasStation && gasServicesOpen) ||
+                            (cfg.enableTrunkStash && !state.inVehicle && nearCarTrunk && lastVehTrunkOpen && !npcTargetActive));
+        nodePromptActiveAtomic.store(anyNodeMenu, std::memory_order_relaxed);
     }
 
     // =========================================================================
@@ -3549,6 +4248,45 @@ public:
             uint32_t pid = natives.Invoke<uint32_t>(natives.getPlayerId);
             natives.InvokeVoid(natives.alterWantedLevel, pid, static_cast<uint32_t>(newW));
             natives.InvokeVoid(natives.applyWantedLevelChange, pid);
+        }
+
+        // 0a) Apply any queued One-Tap Gas Station Pay 'N' Spray Full Vehicle Repair (FIX_CAR + wash!)
+        uint32_t fixVeh = pendingFixCarHandle.exchange(0, std::memory_order_relaxed);
+        if (fixVeh != 0 && (!natives.doesVehicleExist || natives.Invoke<uint32_t>(natives.doesVehicleExist, fixVeh) != 0)) {
+            if (natives.fixCar)              natives.InvokeVoid(natives.fixCar, fixVeh);
+            if (natives.setEngineHealth)     natives.InvokeVoid(natives.setEngineHealth, fixVeh, 1000.0f);
+            if (natives.setCarHealth)        natives.InvokeVoid(natives.setCarHealth, fixVeh, 1000u);
+            if (natives.setVehicleDirtLevel) natives.InvokeVoid(natives.setVehicleDirtLevel, fixVeh, 0.0f);
+        }
+
+        // 0a2) Drive Photo Mode Free-Roaming 3D Camera SAFELY on the Real Script Thread!
+        bool wantPhotoCam = photoModeAtomic.load(std::memory_order_relaxed);
+        if (wantPhotoCam) {
+            if (!photoCamActive && natives.createCam && natives.setCamActive && natives.setCamPropagate && natives.activateScriptedCams) {
+                uint32_t cam = 0;
+                natives.InvokeVoid(natives.createCam, 14u, &cam);
+                if (cam != 0) {
+                    photoCamHandle = cam;
+                    photoCamActive = true;
+                    natives.InvokeVoid(natives.setCamActive, cam, 1u);
+                    natives.InvokeVoid(natives.setCamPropagate, cam, 1u);
+                    natives.InvokeVoid(natives.activateScriptedCams, 1u, 0u);
+                }
+            }
+            if (photoCamActive && photoCamHandle != 0) {
+                if (natives.setCamPos) natives.InvokeVoid(natives.setCamPos, photoCamHandle, photoCamPos.x, photoCamPos.y, photoCamPos.z);
+                if (natives.setCamRot) natives.InvokeVoid(natives.setCamRot, photoCamHandle, photoCamPitch, photoCamRoll, photoCamYaw);
+                if (natives.setCamFov) natives.InvokeVoid(natives.setCamFov, photoCamHandle, photoCamFov);
+            }
+        } else if (photoCamActive) {
+            if (natives.activateScriptedCams) natives.InvokeVoid(natives.activateScriptedCams, 0u, 0u);
+            if (photoCamHandle != 0) {
+                if (natives.setCamPropagate) natives.InvokeVoid(natives.setCamPropagate, photoCamHandle, 0u);
+                if (natives.setCamActive)    natives.InvokeVoid(natives.setCamActive, photoCamHandle, 0u);
+                if (natives.destroyCam)      natives.InvokeVoid(natives.destroyCam, photoCamHandle);
+            }
+            photoCamHandle = 0;
+            photoCamActive = false;
         }
 
         // 0b) Refresh police units & 3D World Map / Minimap / Compass blips SAFELY on the Real Script Thread!
@@ -3701,7 +4439,7 @@ public:
                     natives.InvokeVoid(natives.setCarCoordinates, personalVehHandle, spawnX, spawnY, spawnZ);
                     if (natives.setCarOnGroundProperly) natives.InvokeVoid(natives.setCarOnGroundProperly, personalVehHandle);
                     std::string label = personalVehName.empty() ? "CAR" : personalVehName;
-                    ShowToast("DELIVERED: NIKO'S " + label, UI::RGBA(88, 224, 255, 255), 3.6f);
+                    ShowToast("Delivered Niko's " + ToNiceTitleCase(label), UI::RGBA(248, 250, 255, 255), 3.6f, FeedIconKind::Car);
                 } else if (natives.requestModel) {
                     // Car despawned (e.g. after mission): stream model cleanly on Main Thread!
                     natives.InvokeVoid(natives.requestModel, personalVehModel);
@@ -3734,7 +4472,7 @@ public:
                     lastDrivenVehModel  = personalVehModel;
                     vehicleFuelMap[newVeh] = Clamp01(personalVehFuel > 0.10f ? personalVehFuel : 0.75f);
                     std::string label = personalVehName.empty() ? "CAR" : personalVehName;
-                    ShowToast("DELIVERED: NIKO'S " + label, UI::RGBA(88, 224, 255, 255), 3.8f);
+                    ShowToast("Delivered Niko's " + ToNiceTitleCase(label), UI::RGBA(248, 250, 255, 255), 3.8f, FeedIconKind::Car);
                 }
                 if (natives.markModelNotNeeded) natives.InvokeVoid(natives.markModelNotNeeded, personalVehModel);
                 deliverPending = false;
@@ -3865,10 +4603,12 @@ public:
                 if (natives.addScore) natives.InvokeVoid(natives.addScore, playerId, -40);
                 zombixTolerance = std::min(3.5f, zombixTolerance + 1.0f);
                 healthTimer = 5.0f;
+                healGlowTimer = 1.15f;
+                healGlowIsTrauma = false;
+                PlayHealChimeAsync(false);
                 char buf[64]{};
-                std::snprintf(buf, sizeof(buf), "ZOMBIX USED (+%d%% HP%s)", static_cast<int>(std::round(healFrac * 100.0f)),
-                    tier > 0 ? " - TOLERANCE" : "");
-                ShowToast(buf, UI::RGBA(98, 248, 192, 255), 3.0f);
+                std::snprintf(buf, sizeof(buf), "Used Zombix | + %d%% Health", static_cast<int>(std::round(healFrac * 100.0f)));
+                ShowToast(buf, UI::RGBA(248, 250, 255, 255), 3.2f, FeedIconKind::Zombix);
                 break;
             }
             case 1: { // TRAUMA KIT (100% HP, 45s cooldown, $120)
@@ -3884,7 +4624,10 @@ public:
                 if (natives.addScore) natives.InvokeVoid(natives.addScore, playerId, -120);
                 traumaKitCooldown = 45.0f;
                 healthTimer = 5.0f;
-                ShowToast("TRAUMA KIT APPLIED (FULL HP)", UI::RGBA(98, 248, 192, 255), 3.0f);
+                healGlowTimer = 1.25f;
+                healGlowIsTrauma = true;
+                PlayHealChimeAsync(true);
+                ShowToast("Used Trauma Kit | 100% Health", UI::RGBA(248, 250, 255, 255), 3.2f, FeedIconKind::TraumaKit);
                 break;
             }
             case 2: { // SAVE PERSONAL CAR
@@ -3904,15 +4647,15 @@ public:
                 if (it != db.end()) { personalVehMake = it->second.make; personalVehName = it->second.name; }
                 else                { personalVehMake = "PERSONAL"; personalVehName = "VEHICLE"; }
                 SavePersonalCarToIni();
-                ShowToast("SAVED: NIKO'S " + personalVehName, UI::RGBA(88, 224, 255, 255), 3.8f);
+                ShowToast("+ Registered Niko's " + ToNiceTitleCase(personalVehName), UI::RGBA(248, 250, 255, 255), 3.6f, FeedIconKind::Car);
                 break;
             }
             case 3: { // CALL PERSONAL CAR (queued safely for Main Game Thread!)
                 if (personalVehModel == 0) { ShowToast("NO PERSONAL CAR SAVED YET", UI::RGBA(250, 195, 65, 255), 2.8f); break; }
                 if (state.inVehicle) { ShowToast("EXIT YOUR VEHICLE TO CALL CAR", UI::RGBA(250, 195, 65, 255), 2.6f); break; }
                 deliverRequested.store(true, std::memory_order_relaxed);
-                ShowToast("DELIVERING NIKO'S " + (personalVehName.empty() ? "CAR" : personalVehName) + "...",
-                    UI::RGBA(88, 224, 255, 255), 2.4f);
+                ShowToast("Delivering Niko's " + ToNiceTitleCase(personalVehName.empty() ? "Car" : personalVehName) + "...",
+                    UI::RGBA(248, 250, 255, 255), 2.6f, FeedIconKind::Car);
                 break;
             }
             case 4: { // ENGINE ON / OFF
@@ -4027,7 +4770,7 @@ public:
                 wheelCursorY = std::max(-120.0f, std::min(120.0f, wheelCursorY + static_cast<float>(dy) * 1.15f));
                 float dist = std::sqrt(wheelCursorX * wheelCursorX + wheelCursorY * wheelCursorY);
                 if (dist > 18.0f) {
-                    int nSlots = 8;
+                    int nSlots = (wheelTab == 1) ? 6 : 8;
                     float step = 360.0f / static_cast<float>(nSlots);
                     float deg = std::atan2(wheelCursorX, -wheelCursorY) * (180.0f / UI::kPi);
                     deg = NormalizeDeg(deg + step * 0.5f);
@@ -4068,23 +4811,39 @@ public:
             bool qeFlip = (qNow && !qWasDown) || (eNow && !eWasDown);
             if (qeFlip || (spcNow && !tabFlipKeyDown)) {
                 wheelTab = (wheelTab == 0) ? 1 : 0;
+                if (wheelTab == 1 && wheelHoverSlot >= 6) wheelHoverSlot = 0;
             }
             qWasDown       = qNow;
             eWasDown       = eNow;
             tabFlipKeyDown = spcNow;
-            int maxK = 8;
+
+            // Bottom-left Health Item Quick-Use hotkeys while Weapon Switcher is open: [Z] Zombix, [X] Trauma Kit, [V] Toggle Vehicle/Weapon Stats!
+            bool zNow = (GetAsyncKeyState('Z') & 0x8000) != 0;
+            bool xNow = (GetAsyncKeyState('X') & 0x8000) != 0;
+            bool vNow = (GetAsyncKeyState('V') & 0x8000) != 0;
+            if (zNow && !wheelZPrevDown) ExecuteItemsWheelSlotSEH(0); // Zombix
+            if (xNow && !wheelXPrevDown) ExecuteItemsWheelSlotSEH(1); // Trauma Kit
+            if (vNow && !wheelVPrevDown && state.inVehicle) wheelShowVehStats = !wheelShowVehStats;
+            wheelZPrevDown = zNow;
+            wheelXPrevDown = xNow;
+            wheelVPrevDown = vNow;
+
+            int maxK = (wheelTab == 1) ? 6 : 8;
             for (int k = 0; k < maxK; ++k) {
                 if ((GetAsyncKeyState('1' + k) & 0x8000) != 0) wheelHoverSlot = k;
             }
         } else if (!tabDown && wheelOpen) {
             wheelOpen = false;
+            wheelZPrevDown = false;
+            wheelXPrevDown = false;
+            wheelVPrevDown = false;
             wheelActiveAtomic.store(false, std::memory_order_relaxed);
             if (wheelSlowMoActive) {
                 SetTimeScaleSEH(1.0f);
                 wheelSlowMoActive = false;
             }
             if (wheelTab == 1) {
-                ExecuteItemsWheelSlotSEH(wheelHoverSlot);
+                ExecuteItemsWheelSlotSEH(wheelHoverSlot + 2); // Utility slots 2..7 (0=Zombix, 1=Trauma Kit are on bottom-left dock!)
                 wheelTab = 0;
             } else {
                 auto& slot = wheelSlots[wheelHoverSlot];
@@ -4171,6 +4930,12 @@ public:
 
         bool wantFuel = state.inVehicle && !wheelOpen;
         fuelGaugeAlpha = Lerp(fuelGaugeAlpha, wantFuel ? 1.0f : 0.0f, wantFuel ? fadeIn : fadeOut);
+
+        bool wantVehStatus = state.inVehicle && !wheelOpen && (
+            cfg.alwaysShowVehStatus || pulseOn || vehCardTimer > 0.0f ||
+            isRefueling || nearGasStation || currentFuelNorm < 0.22f ||
+            state.engineHealthNorm < 0.55f || state.bodyHealthNorm < 0.55f);
+        vehStatusAlpha = Lerp(vehStatusAlpha, wantVehStatus ? 1.0f : 0.0f, wantVehStatus ? fadeIn : fadeOut);
 
         bool wantNpcPrompt = cfg.showNpcPrompt && npcTargetActive && !state.inVehicle && !wheelOpen;
         npcPromptAlpha = Lerp(npcPromptAlpha, wantNpcPrompt ? 1.0f : 0.0f, wantNpcPrompt ? (1.0f - std::exp(-16.0f * dt)) : (1.0f - std::exp(-10.0f * dt)));
@@ -4320,6 +5085,550 @@ public:
         }
     }
 
+    // Save a clean 24-bit BMP screenshot from D3D9 backbuffer directly to <GTAIV>\Screenshots\ !
+    void CapturePhotoModeScreenshot(IDirect3DDevice9* dev) {
+        if (!dev) return;
+        IDirect3DSurface9* backBuf = nullptr;
+        if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuf)) || !backBuf) return;
+
+        D3DSURFACE_DESC desc{};
+        backBuf->GetDesc(&desc);
+        IDirect3DSurface9* sysSurf = nullptr;
+        if (SUCCEEDED(dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &sysSurf, nullptr)) && sysSurf) {
+            if (SUCCEEDED(dev->GetRenderTargetData(backBuf, sysSurf))) {
+                D3DLOCKED_RECT lr{};
+                if (SUCCEEDED(sysSurf->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+                    char exePath[MAX_PATH]{};
+                    GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+                    std::string dir(exePath);
+                    size_t sl = dir.find_last_of("\\/");
+                    if (sl != std::string::npos) dir = dir.substr(0, sl);
+                    std::string shotDir = dir + "\\Screenshots";
+                    CreateDirectoryA(shotDir.c_str(), nullptr);
+
+                    SYSTEMTIME st{};
+                    GetLocalTime(&st);
+                    char filePath[MAX_PATH]{};
+                    std::snprintf(filePath, sizeof(filePath), "%s\\GTA6HUD_%04u%02u%02u_%02u%02u%02u.bmp",
+                        shotDir.c_str(), st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+                    FILE* fp = nullptr;
+                    if (fopen_s(&fp, filePath, "wb") == 0 && fp) {
+                        uint32_t w = desc.Width, h = desc.Height;
+                        uint32_t rowBytes = (w * 3u + 3u) & ~3u;
+                        uint32_t imgBytes = rowBytes * h;
+                        uint32_t fileBytes = 54u + imgBytes;
+                        uint8_t hdr[54]{};
+                        hdr[0] = 'B'; hdr[1] = 'M';
+                        std::memcpy(hdr + 2,  &fileBytes, 4);
+                        uint32_t off = 54; std::memcpy(hdr + 10, &off, 4);
+                        uint32_t bih = 40; std::memcpy(hdr + 14, &bih, 4);
+                        std::memcpy(hdr + 18, &w, 4);
+                        std::memcpy(hdr + 22, &h, 4);
+                        uint16_t pl = 1, bpp = 24;
+                        std::memcpy(hdr + 26, &pl, 2);
+                        std::memcpy(hdr + 28, &bpp, 2);
+                        std::memcpy(hdr + 34, &imgBytes, 4);
+                        std::fwrite(hdr, 1, 54, fp);
+
+                        std::vector<uint8_t> row(rowBytes, 0);
+                        const uint8_t* base = reinterpret_cast<const uint8_t*>(lr.pBits);
+                        for (int y = static_cast<int>(h) - 1; y >= 0; --y) {
+                            const uint8_t* src = base + static_cast<size_t>(y) * static_cast<size_t>(lr.Pitch);
+                            for (uint32_t x = 0; x < w; ++x) {
+                                row[x * 3 + 0] = src[x * 4 + 0];
+                                row[x * 3 + 1] = src[x * 4 + 1];
+                                row[x * 3 + 2] = src[x * 4 + 2];
+                            }
+                            std::fwrite(row.data(), 1, rowBytes, fp);
+                        }
+                        std::fclose(fp);
+                        ShowToast("PHOTO SAVED TO SCREENSHOTS", UI::RGBA(116, 248, 194, 255), 2.8f);
+                    }
+                    sysSurf->UnlockRect();
+                }
+            }
+            sysSurf->Release();
+        }
+        backBuf->Release();
+    }
+
+    void RenderPhotoModeOverlay(IDirect3DDevice9* dev, float dt) {
+        if (photoShutterFlash > 0.0f)    photoShutterFlash    = std::max(0.0f, photoShutterFlash - dt * 3.8f);
+        if (photoSavedToastTimer > 0.0f) photoSavedToastTimer = std::max(0.0f, photoSavedToastTimer - dt);
+
+        HWND fg = GetForegroundWindow();
+        DWORD fgPid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &fgPid);
+        bool focused = (fgPid == GetCurrentProcessId());
+        if (focused) {
+            auto clampF = [](float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); };
+
+            // 1) Free-Roaming 3D Camera Controls (Mouse Look + Scroll Zoom + WASD Fly + C/Z Vertical!)
+            int mdx = photoMouseDX.exchange(0, std::memory_order_relaxed);
+            int mdy = photoMouseDY.exchange(0, std::memory_order_relaxed);
+            int mdz = photoMouseDZ.exchange(0, std::memory_order_relaxed);
+            if (mdx != 0 || mdy != 0) {
+                photoCamYaw   = NormalizeDeg(photoCamYaw - static_cast<float>(mdx) * 0.14f);
+                photoCamPitch = clampF(photoCamPitch - static_cast<float>(mdy) * 0.14f, -85.0f, 85.0f);
+            }
+            if (mdz != 0) {
+                photoCamFov = clampF(photoCamFov - (static_cast<float>(mdz) / 120.0f) * 3.5f, 15.0f, 95.0f);
+            }
+
+            float moveF = ((GetAsyncKeyState('W') & 0x8000) ? 1.0f : 0.0f) - ((GetAsyncKeyState('S') & 0x8000) ? 1.0f : 0.0f);
+            float moveR = ((GetAsyncKeyState('D') & 0x8000) ? 1.0f : 0.0f) - ((GetAsyncKeyState('A') & 0x8000) ? 1.0f : 0.0f);
+            float moveU = ((GetAsyncKeyState('C') & 0x8000) ? 1.0f : 0.0f) - ((GetAsyncKeyState('Z') & 0x8000) ? 1.0f : 0.0f);
+            if (moveF != 0.0f || moveR != 0.0f || moveU != 0.0f) {
+                float pitchRad = photoCamPitch * (UI::kPi / 180.0f);
+                float yawRad   = photoCamYaw   * (UI::kPi / 180.0f);
+                float cp = std::cos(pitchRad), sp = std::sin(pitchRad);
+                float cy = std::cos(yawRad),   sy = std::sin(yawRad);
+                // GTA IV Euler ZXY forward & right vectors
+                float fx = -sy * cp, fy = cy * cp, fz = sp;
+                float rx = cy,       ry = sy,      rz = 0.0f;
+                float spd = 9.0f * photoCamSpeed * dt;
+                GTA4::Vec3 nextPos{
+                    photoCamPos.x + (fx * moveF + rx * moveR) * spd,
+                    photoCamPos.y + (fy * moveF + ry * moveR) * spd,
+                    photoCamPos.z + (fz * moveF + moveU) * spd
+                };
+                // Keep camera within a generous 45m sphere around Niko so world stays streamed
+                float ddx = nextPos.x - state.pos.x, ddy = nextPos.y - state.pos.y, ddz = nextPos.z - state.pos.z;
+                float dist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+                if (dist <= 45.0f) {
+                    photoCamPos = nextPos;
+                } else if (dist > 0.01f) {
+                    float sc = 45.0f / dist;
+                    photoCamPos = { state.pos.x + ddx * sc, state.pos.y + ddy * sc, state.pos.z + ddz * sc };
+                }
+            }
+
+            // 2) Top-Left Menu Navigation (Arrow Keys + Q/E Tabs + R Reset Cam + H Hide UI + X Reset All)
+            bool uNow   = (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
+            bool dNow   = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
+            bool lNow   = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
+            bool rNow   = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+            bool qNow   = (GetAsyncKeyState('Q') & 0x8000) != 0;
+            bool eNow   = (GetAsyncKeyState('E') & 0x8000) != 0;
+            bool hNow   = (GetAsyncKeyState('H') & 0x8000) != 0;
+            bool xNow   = (GetAsyncKeyState('X') & 0x8000) != 0;
+            bool rcNow  = (GetAsyncKeyState('R') & 0x8000) != 0;
+            bool spNow  = ((GetAsyncKeyState(VK_SPACE) & 0x8000) != 0) || ((GetAsyncKeyState(VK_RETURN) & 0x8000) != 0);
+            bool escNow = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+
+            if (qNow && !photoQPrevDown) { photoTabIdx = (photoTabIdx + 3) % 4; photoRowIdx = 0; }
+            if (eNow && !photoEPrevDown) { photoTabIdx = (photoTabIdx + 1) % 4; photoRowIdx = 0; }
+            if (uNow && !photoUpPrevDown)   photoRowIdx = (photoRowIdx + 3) % 4;
+            if (dNow && !photoDownPrevDown) photoRowIdx = (photoRowIdx + 1) % 4;
+
+            int stepDir = 0;
+            if (lNow && !photoLeftPrevDown)  stepDir = -1;
+            if (rNow && !photoRightPrevDown) stepDir = +1;
+            float holdDir = (rNow ? 1.0f : 0.0f) - (lNow ? 1.0f : 0.0f);
+
+            // Apply adjustments based on active tab & row
+            if (photoTabIdx == 0) { // CAMERA (matches GTA 6 reference!)
+                if (photoRowIdx == 0 && holdDir != 0.0f) photoCamSpeed = clampF(photoCamSpeed + holdDir * dt * 1.2f, 0.1f, 2.0f);
+                else if (photoRowIdx == 1 && stepDir != 0) photoGrid = !photoGrid;
+                else if (photoRowIdx == 2 && holdDir != 0.0f) photoCamRoll = clampF(photoCamRoll + holdDir * dt * 45.0f, -45.0f, 45.0f);
+                else if (photoRowIdx == 3 && stepDir != 0) photoAspectIdx = (photoAspectIdx + stepDir + 4) % 4;
+            } else if (photoTabIdx == 1) { // FILTERS
+                if (photoRowIdx == 0 && stepDir != 0) photoFilterIdx = (photoFilterIdx + stepDir + 6) % 6;
+                else if (photoRowIdx == 1 && holdDir != 0.0f) photoFilterStrength = clampF(photoFilterStrength + holdDir * dt * 0.75f, 0.0f, 1.0f);
+                else if (photoRowIdx == 2 && holdDir != 0.0f) photoWarmth = clampF(photoWarmth + holdDir * dt * 1.10f, -1.0f, 1.0f);
+                else if (photoRowIdx == 3 && holdDir != 0.0f) photoContrastWash = clampF(photoContrastWash + holdDir * dt * 0.75f, 0.0f, 1.0f);
+            } else if (photoTabIdx == 2) { // LIGHTING
+                if (photoRowIdx == 0 && holdDir != 0.0f) photoExposure = clampF(photoExposure + holdDir * dt * 0.65f, -0.5f, 0.5f);
+                else if (photoRowIdx == 1 && holdDir != 0.0f) photoVignette = clampF(photoVignette + holdDir * dt * 0.75f, 0.0f, 1.0f);
+                else if (photoRowIdx == 2 && holdDir != 0.0f) photoSkyTint = clampF(photoSkyTint + holdDir * dt * 0.75f, 0.0f, 1.0f);
+                else if (photoRowIdx == 3 && holdDir != 0.0f) photoGlow = clampF(photoGlow + holdDir * dt * 0.75f, 0.0f, 1.0f);
+            } else if (photoTabIdx == 3) { // FRAME
+                if (photoRowIdx == 0 && stepDir != 0) photoAspectIdx = (photoAspectIdx + stepDir + 4) % 4;
+                else if (photoRowIdx == 1 && stepDir != 0) photoBorderIdx = (photoBorderIdx + stepDir + 4) % 4;
+                else if (photoRowIdx == 2 && stepDir != 0) photoGrid = !photoGrid;
+                else if (photoRowIdx == 3 && stepDir != 0) photoHideUi = !photoHideUi;
+            }
+
+            if (hNow  && !photoHidePrevDown)     photoHideUi = !photoHideUi;
+            if (rcNow && !photoResetCamPrevDown) ResetPhotoCamera();
+            if (xNow  && !photoResetPrevDown)    ResetPhotoModeDefaults();
+            if (spNow && !photoSnapPrevDown) {
+                photoSnapPending     = true;
+                photoShutterFlash    = 1.0f;
+                photoSavedToastTimer = 2.6f;
+                PlayHealChimeAsync(false);
+            }
+            if (escNow && !photoEscPrevDown) {
+                photoModeOpen = false;
+                photoModeAtomic.store(false, std::memory_order_relaxed);
+                escSwallowUntilMs.store(GetTickCount64() + 350, std::memory_order_relaxed);
+                SetMapPausedSEH(false);
+                mapSlowMoActive = false;
+                return;
+            }
+            photoUpPrevDown       = uNow;
+            photoDownPrevDown     = dNow;
+            photoLeftPrevDown     = lNow;
+            photoRightPrevDown    = rNow;
+            photoQPrevDown        = qNow;
+            photoEPrevDown        = eNow;
+            photoHidePrevDown     = hNow;
+            photoResetPrevDown    = xNow;
+            photoResetCamPrevDown = rcNow;
+            photoSnapPrevDown     = spNow;
+            photoEscPrevDown      = escNow;
+        }
+
+        if (!gfx.BeginFrame(dev)) return;
+        const float sw = gfx.screenW, sh = gfx.screenH;
+        const float S  = (sh / 1080.0f) * cfg.uiScale;
+        const float fs = photoFilterStrength;
+
+        // 1) Color Filter Pass (baked into saved screenshot!)
+        if (photoFilterIdx == 1 && fs > 0.01f) { // VICE SUNSET
+            gfx.DrawGradientRectV(0, 0, sw, sh,
+                UI::RGBA(255, 108, 168, static_cast<uint8_t>(48 * fs)),
+                UI::RGBA(255, 178, 68,  static_cast<uint8_t>(38 * fs)));
+        } else if (photoFilterIdx == 2 && fs > 0.01f) { // LIBERTY NOIR
+            gfx.DrawRect(0, 0, sw, sh, UI::RGBA(14, 18, 26, static_cast<uint8_t>(68 * fs)));
+            gfx.DrawGradientRectV(0, 0, sw, sh * 0.28f, UI::RGBA(0, 0, 0, static_cast<uint8_t>(145 * fs)), UI::RGBA(0, 0, 0, 0));
+            gfx.DrawGradientRectV(0, sh * 0.72f, sw, sh * 0.28f, UI::RGBA(0, 0, 0, 0), UI::RGBA(0, 0, 0, static_cast<uint8_t>(155 * fs)));
+        } else if (photoFilterIdx == 3 && fs > 0.01f) { // NEON NIGHT
+            gfx.DrawGradientRectH(0, 0, sw * 0.5f, sh, UI::RGBA(42, 212, 248, static_cast<uint8_t>(48 * fs)), UI::RGBA(0, 0, 0, 0));
+            gfx.DrawGradientRectH(sw * 0.5f, 0, sw * 0.5f, sh, UI::RGBA(0, 0, 0, 0), UI::RGBA(196, 68, 246, static_cast<uint8_t>(52 * fs)));
+        } else if (photoFilterIdx == 4 && fs > 0.01f) { // 35MM FILM
+            gfx.DrawRect(0, 0, sw, sh, UI::RGBA(242, 198, 124, static_cast<uint8_t>(32 * fs)));
+        } else if (photoFilterIdx == 5 && fs > 0.01f) { // GOLDEN HOUR
+            gfx.DrawGradientRectV(0, 0, sw, sh,
+                UI::RGBA(255, 194, 88, static_cast<uint8_t>(46 * fs)),
+                UI::RGBA(120, 44, 92,  static_cast<uint8_t>(32 * fs)));
+        }
+
+        // Warmth / Exposure / Contrast / Sky Tint / Glow adjustments
+        if (photoWarmth > 0.02f) {
+            gfx.DrawRect(0, 0, sw, sh, UI::RGBA(255, 174, 82, static_cast<uint8_t>(42 * photoWarmth)));
+        } else if (photoWarmth < -0.02f) {
+            gfx.DrawRect(0, 0, sw, sh, UI::RGBA(68, 168, 255, static_cast<uint8_t>(42 * (-photoWarmth))));
+        }
+        if (photoExposure > 0.02f) {
+            gfx.DrawRect(0, 0, sw, sh, UI::RGBA(255, 255, 255, static_cast<uint8_t>(95 * photoExposure)));
+        } else if (photoExposure < -0.02f) {
+            gfx.DrawRect(0, 0, sw, sh, UI::RGBA(0, 0, 0, static_cast<uint8_t>(145 * (-photoExposure))));
+        }
+        if (photoContrastWash > 0.02f) {
+            gfx.DrawRect(0, 0, sw, sh, UI::RGBA(10, 12, 18, static_cast<uint8_t>(64 * photoContrastWash)));
+        }
+        if (photoSkyTint > 0.02f) {
+            gfx.DrawGradientRectV(0, 0, sw, sh * 0.45f,
+                UI::RGBA(244, 108, 178, static_cast<uint8_t>(75 * photoSkyTint)), UI::RGBA(244, 108, 178, 0));
+        }
+        if (photoGlow > 0.02f) {
+            gfx.DrawGradientRectV(0, sh * 0.15f, sw, sh * 0.70f,
+                UI::RGBA(255, 232, 210, static_cast<uint8_t>(26 * photoGlow)),
+                UI::RGBA(255, 210, 185, static_cast<uint8_t>(18 * photoGlow)));
+        }
+        if (photoVignette > 0.02f) {
+            uint8_t va = static_cast<uint8_t>(175 * photoVignette);
+            gfx.DrawGradientRectV(0, 0, sw, sh * 0.24f, UI::RGBA(0, 0, 0, va), UI::RGBA(0, 0, 0, 0));
+            gfx.DrawGradientRectV(0, sh * 0.76f, sw, sh * 0.24f, UI::RGBA(0, 0, 0, 0), UI::RGBA(0, 0, 0, va));
+            gfx.DrawGradientRectH(0, 0, sw * 0.16f, sh, UI::RGBA(0, 0, 0, static_cast<uint8_t>(va * 0.8f)), UI::RGBA(0, 0, 0, 0));
+            gfx.DrawGradientRectH(sw * 0.84f, 0, sw * 0.16f, sh, UI::RGBA(0, 0, 0, 0), UI::RGBA(0, 0, 0, static_cast<uint8_t>(va * 0.8f)));
+        }
+
+        // Aspect Ratio bars (baked into saved screenshot!)
+        if (photoAspectIdx == 1) { // 2.39:1 Cinema Letterbox
+            float barH = sh * 0.12f;
+            gfx.DrawRect(0, 0, sw, barH, UI::RGBA(0, 0, 0, 255));
+            gfx.DrawRect(0, sh - barH, sw, barH, UI::RGBA(0, 0, 0, 255));
+        } else if (photoAspectIdx == 2) { // 4:3 Classic
+            float keepW = sh * (4.0f / 3.0f);
+            float barW  = std::max(0.0f, (sw - keepW) * 0.5f);
+            if (barW > 1.0f) {
+                gfx.DrawRect(0, 0, barW, sh, UI::RGBA(0, 0, 0, 255));
+                gfx.DrawRect(sw - barW, 0, barW, sh, UI::RGBA(0, 0, 0, 255));
+            }
+        } else if (photoAspectIdx == 3) { // 1:1 Square
+            float barW = std::max(0.0f, (sw - sh) * 0.5f);
+            if (barW > 1.0f) {
+                gfx.DrawRect(0, 0, barW, sh, UI::RGBA(0, 0, 0, 255));
+                gfx.DrawRect(sw - barW, 0, barW, sh, UI::RGBA(0, 0, 0, 255));
+            }
+        }
+
+        // Frame Border (baked into saved screenshot!)
+        if (photoBorderIdx == 1) { // Thin White
+            float b = 18.0f * S, t = 2.0f * S;
+            D3DCOLOR wc = UI::RGBA(255, 255, 255, 235);
+            gfx.DrawRect(b, b, sw - 2 * b, t, wc);
+            gfx.DrawRect(b, sh - b - t, sw - 2 * b, t, wc);
+            gfx.DrawRect(b, b, t, sh - 2 * b, wc);
+            gfx.DrawRect(sw - b - t, b, t, sh - 2 * b, wc);
+        } else if (photoBorderIdx == 2) { // Polaroid
+            float sB = 28.0f * S, bB = 82.0f * S;
+            D3DCOLOR pc = UI::RGBA(246, 244, 240, 255);
+            gfx.DrawRect(0, 0, sw, sB, pc);
+            gfx.DrawRect(0, sh - bB, sw, bB, pc);
+            gfx.DrawRect(0, 0, sB, sh, pc);
+            gfx.DrawRect(sw - sB, 0, sB, sh, pc);
+        } else if (photoBorderIdx == 3) { // Cinema Matte
+            float bH = sh * 0.085f;
+            gfx.DrawRect(0, 0, sw, bH, UI::RGBA(8, 8, 12, 255));
+            gfx.DrawRect(0, sh - bH, sw, bH, UI::RGBA(8, 8, 12, 255));
+            gfx.DrawRect(0, bH, sw, 1.5f * S, UI::RGBA(255, 255, 255, 45));
+            gfx.DrawRect(0, sh - bH - 1.5f * S, sw, 1.5f * S, UI::RGBA(255, 255, 255, 45));
+        }
+
+        // Capture BEFORE drawing the Photo Mode UI or Grid so the saved screenshot is 100% clean!
+        if (photoSnapPending) {
+            photoSnapPending = false;
+            gfx.EndFrame();
+            CapturePhotoModeScreenshot(dev);
+            if (!gfx.BeginFrame(dev)) return;
+        }
+
+        // Rule-of-Thirds Composition Grid (visible in viewfinder only, never in saved screenshot)
+        if (photoGrid && !photoHideUi) {
+            D3DCOLOR gc = UI::RGBA(255, 255, 255, 72);
+            gfx.DrawRect(sw / 3.0f, 0, 1.0f, sh, gc);
+            gfx.DrawRect(sw * 2.0f / 3.0f, 0, 1.0f, sh, gc);
+            gfx.DrawRect(0, sh / 3.0f, sw, 1.0f, gc);
+            gfx.DrawRect(0, sh * 2.0f / 3.0f, sw, 1.0f, gc);
+        }
+
+        if (photoShutterFlash > 0.01f) {
+            gfx.DrawRect(0, 0, sw, sh, UI::RGBA(255, 255, 255, static_cast<uint8_t>(185 * photoShutterFlash)));
+        }
+
+        if (!photoHideUi) {
+            // =================================================================
+            // GTA 6 PHOTO MODE TOP-LEFT PANEL (Exact Reference Match!)
+            // =================================================================
+            const float px = 26.0f * S, py = 26.0f * S;
+            const float pw = 342.0f * S;
+            const float ph = 408.0f * S;
+            const D3DCOLOR pinkAccent = UI::RGBA(242, 104, 160, 255); // Signature GTA 6 coral-pink slider
+
+            // Dark translucent plum-slate panel backdrop
+            gfx.DrawGradientRectV(px, py, pw, ph, UI::RGBA(24, 22, 34, 226), UI::RGBA(18, 17, 26, 236));
+            gfx.DrawRect(px, py, pw, 1.0f, UI::RGBA(255, 255, 255, 28));
+            gfx.DrawRect(px, py + ph - 1.0f, pw, 1.0f, UI::RGBA(255, 255, 255, 20));
+
+            // Top Tab Strip: [Q] + 4 Icon Tabs + [E]
+            const float tabY = py + 14.0f * S;
+            const float tabH = 26.0f * S;
+            const float qx   = px + 14.0f * S;
+            const float capW = 24.0f * S, capH = 18.0f * S;
+            gfx.DrawRoundedRect(qx, tabY + (tabH - capH) * 0.5f, capW, capH, 4.0f * S, UI::RGBA(244, 246, 250, 245), 6);
+            gfx.DrawText("Q", qx + capW * 0.5f, tabY + (tabH - 13.0f * S) * 0.5f, UI::FontStyle::Coolvetica, 12.0f * S,
+                UI::RGBA(16, 18, 24, 255), UI::Align::Center, false);
+
+            const float tabStartX = qx + capW + 8.0f * S;
+            const float tabGap    = 5.0f * S;
+            const float tabW      = 42.0f * S;
+            for (int t = 0; t < 4; ++t) {
+                float tx = tabStartX + t * (tabW + tabGap);
+                bool active = (t == photoTabIdx);
+                gfx.DrawRect(tx, tabY, tabW, tabH, active ? UI::RGBA(250, 252, 255, 255) : UI::RGBA(36, 36, 50, 175));
+                D3DCOLOR ic = active ? UI::RGBA(18, 20, 28, 255) : UI::RGBA(236, 240, 248, 235);
+                float icx = tx + tabW * 0.5f, icy = tabY + tabH * 0.5f;
+                if (t == 0) { // Camera icon
+                    gfx.DrawRect(icx - 8.5f * S, icy - 4.5f * S, 17.0f * S, 11.0f * S, ic);
+                    gfx.DrawRect(icx - 3.5f * S, icy - 7.0f * S, 7.0f * S, 2.8f * S, ic);
+                    gfx.DrawCircle(icx, icy + 1.0f * S, 3.6f * S, active ? UI::RGBA(250, 252, 255, 255) : UI::RGBA(36, 36, 50, 255), 14);
+                    gfx.DrawCircle(icx, icy + 1.0f * S, 1.8f * S, ic, 12);
+                } else if (t == 1) { // Sparkles / Filter icon
+                    gfx.DrawLine(icx, icy - 7.0f * S, icx, icy + 7.0f * S, 2.0f * S, ic);
+                    gfx.DrawLine(icx - 7.0f * S, icy, icx + 7.0f * S, icy, 2.0f * S, ic);
+                    gfx.DrawCircle(icx + 5.5f * S, icy - 5.0f * S, 1.8f * S, ic, 10);
+                } else if (t == 2) { // Lighting / Bulb icon
+                    gfx.DrawCircle(icx, icy - 1.5f * S, 5.2f * S, ic, 14);
+                    gfx.DrawRect(icx - 2.6f * S, icy + 4.0f * S, 5.2f * S, 3.0f * S, ic);
+                } else { // Frame / Color rings icon
+                    gfx.DrawCircle(icx, icy - 2.8f * S, 3.6f * S, ic, 12);
+                    gfx.DrawCircle(icx - 3.2f * S, icy + 2.6f * S, 3.6f * S, ic, 12);
+                    gfx.DrawCircle(icx + 3.2f * S, icy + 2.6f * S, 3.6f * S, ic, 12);
+                }
+            }
+            float ex = tabStartX + 4 * (tabW + tabGap) + 3.0f * S;
+            gfx.DrawRoundedRect(ex, tabY + (tabH - capH) * 0.5f, capW, capH, 4.0f * S, UI::RGBA(244, 246, 250, 245), 6);
+            gfx.DrawText("E", ex + capW * 0.5f, tabY + (tabH - 13.0f * S) * 0.5f, UI::FontStyle::Coolvetica, 12.0f * S,
+                UI::RGBA(16, 18, 24, 255), UI::Align::Center, false);
+
+            // Section Title
+            static const char* kTabTitles[4]  = { "CAMERA", "FILTERS", "LIGHTING", "FRAME" };
+            static const char* kFilterNames[6] = { "NATIVE", "VICE SUNSET", "LIBERTY NOIR", "NEON NIGHT", "35MM FILM", "GOLDEN HOUR" };
+            static const char* kAspectNames[4] = { "16:9", "2.39:1", "4:3", "1:1" };
+            static const char* kBorderNames[4] = { "NONE", "WHITE", "POLAROID", "CINEMA" };
+
+            gfx.DrawText(kTabTitles[photoTabIdx], px + 16.0f * S, py + 58.0f * S, UI::FontStyle::BebasCaps, 28.0f * S,
+                UI::RGBA(250, 252, 255, 255), UI::Align::Left, false);
+
+            // Row descriptors for active tab
+            struct PhotoRowSpec {
+                const char* label;
+                const char* desc;
+                int         kind;      // 0=slider(0..1), 1=toggle, 2=enum
+                float       sliderVal; // 0..1 normalized
+                bool        toggleVal;
+                std::string valueText;
+            };
+            PhotoRowSpec rows[4]{};
+            char numBuf[32]{};
+            if (photoTabIdx == 0) {
+                std::snprintf(numBuf, sizeof(numBuf), "%d%%", static_cast<int>(photoCamSpeed * 100.0f + 0.5f));
+                rows[0] = { "Speed", "The movement speed of the camera.", 0, (photoCamSpeed - 0.1f) / 1.9f, false, numBuf };
+                rows[1] = { "Grid", "Display a Rule-of-Thirds composition guide (hidden in saved photos).", 1, 0.0f, photoGrid, "" };
+                std::snprintf(numBuf, sizeof(numBuf), "%+.0f deg", photoCamRoll);
+                rows[2] = { "Roll", "Tilt the camera horizon left or right for dynamic Dutch angles.", 0, (photoCamRoll + 45.0f) / 90.0f, false, numBuf };
+                rows[3] = { "Aspect Ratio", "Choose between Full 16:9, 2.39:1 Cinema, 4:3 Classic, or 1:1 Square.", 2, 0.0f, false, kAspectNames[photoAspectIdx] };
+            } else if (photoTabIdx == 1) {
+                rows[0] = { "Color Preset", "Cycle between stylized Leonida & Liberty City color grades.", 2, 0.0f, false, kFilterNames[photoFilterIdx] };
+                std::snprintf(numBuf, sizeof(numBuf), "%d%%", static_cast<int>(photoFilterStrength * 100.0f + 0.5f));
+                rows[1] = { "Intensity", "Blend strength of the selected color preset.", 0, photoFilterStrength, false, numBuf };
+                std::snprintf(numBuf, sizeof(numBuf), "%+d%%", static_cast<int>(photoWarmth * 100.0f));
+                rows[2] = { "Temperature", "Shift color balance cooler (cyan) or warmer (golden amber).", 0, (photoWarmth + 1.0f) * 0.5f, false, numBuf };
+                std::snprintf(numBuf, sizeof(numBuf), "%d%%", static_cast<int>(photoContrastWash * 100.0f + 0.5f));
+                rows[3] = { "Mood Depth", "Add a deep dark atmospheric wash for high-contrast night shots.", 0, photoContrastWash, false, numBuf };
+            } else if (photoTabIdx == 2) {
+                std::snprintf(numBuf, sizeof(numBuf), "%+d%%", static_cast<int>(photoExposure * 200.0f));
+                rows[0] = { "Exposure", "Lift brightness or dim the scene for dramatic silhouettes.", 0, photoExposure + 0.5f, false, numBuf };
+                std::snprintf(numBuf, sizeof(numBuf), "%d%%", static_cast<int>(photoVignette * 100.0f + 0.5f));
+                rows[1] = { "Vignette", "Control radial edge darkening around the frame.", 0, photoVignette, false, numBuf };
+                std::snprintf(numBuf, sizeof(numBuf), "%d%%", static_cast<int>(photoSkyTint * 100.0f + 0.5f));
+                rows[2] = { "Vice Sky Tint", "Add a soft Leonida sunset magenta gradient across the upper sky.", 0, photoSkyTint, false, numBuf };
+                std::snprintf(numBuf, sizeof(numBuf), "%d%%", static_cast<int>(photoGlow * 100.0f + 0.5f));
+                rows[3] = { "Warm Bloom", "Soft atmospheric highlight haze across the shot.", 0, photoGlow, false, numBuf };
+            } else {
+                rows[0] = { "Aspect Ratio", "Switch framing between 16:9, 2.39:1 Cinema, 4:3, and 1:1.", 2, 0.0f, false, kAspectNames[photoAspectIdx] };
+                rows[1] = { "Frame Border", "Add a thin gallery border, Polaroid frame, or cinema matte.", 2, 0.0f, false, kBorderNames[photoBorderIdx] };
+                rows[2] = { "Rule of Thirds", "Toggle viewfinder alignment grid lines.", 1, 0.0f, photoGrid, "" };
+                rows[3] = { "Hide Interface", "Hide all Photo Mode menus for a clean preview (press H anytime).", 1, 0.0f, photoHideUi, "" };
+            }
+
+            float ry = py + 100.0f * S;
+            const float rowX = px + 14.0f * S;
+            const float rowW = pw - 28.0f * S;
+            for (int r = 0; r < 4; ++r) {
+                bool sel = (r == photoRowIdx);
+                float rh = (sel && rows[r].kind == 0) ? 74.0f * S : 48.0f * S;
+
+                if (sel) {
+                    // Iconic GTA 6 bright white-to-silver highlight card
+                    gfx.DrawGradientRectH(rowX, ry, rowW, rh, UI::RGBA(252, 253, 255, 248), UI::RGBA(198, 204, 214, 232));
+                } else {
+                    gfx.DrawRect(rowX, ry + rh - 1.0f, rowW, 1.0f, UI::RGBA(255, 255, 255, 26));
+                }
+
+                D3DCOLOR lblCol = sel ? UI::RGBA(18, 20, 26, 255) : UI::RGBA(234, 238, 246, 245);
+                D3DCOLOR valCol = sel ? UI::RGBA(24, 26, 34, 245) : UI::RGBA(210, 216, 228, 230);
+                float textY = ry + (sel && rows[r].kind == 0 ? 14.0f * S : 14.0f * S);
+
+                gfx.DrawText(rows[r].label, rowX + 12.0f * S, textY, UI::FontStyle::Coolvetica, 17.0f * S,
+                    lblCol, UI::Align::Left, false);
+
+                if (rows[r].kind == 0) {
+                    gfx.DrawText(rows[r].valueText.c_str(), rowX + rowW - 12.0f * S, textY, UI::FontStyle::Coolvetica, 17.0f * S,
+                        valCol, UI::Align::Right, false);
+                    if (sel) {
+                        // Hot-pink GTA 6 slider bar + crisp vertical tick thumb!
+                        float sx = rowX + 12.0f * S, sy = ry + 48.0f * S;
+                        float sW = rowW - 24.0f * S, sH = 8.0f * S;
+                        gfx.DrawRect(sx, sy, sW, sH, UI::RGBA(52, 56, 68, 220));
+                        float fillW = std::max(0.0f, std::min(1.0f, rows[r].sliderVal)) * sW;
+                        if (fillW > 1.0f) gfx.DrawRect(sx, sy, fillW, sH, pinkAccent);
+                        float tx = sx + fillW;
+                        gfx.DrawRect(tx - 2.0f * S, sy - 3.5f * S, 4.0f * S, sH + 7.0f * S, UI::RGBA(255, 255, 255, 255));
+                        gfx.DrawRect(tx - 1.0f * S, sy - 2.5f * S, 2.0f * S, sH + 5.0f * S, pinkAccent);
+                    }
+                } else if (rows[r].kind == 1) {
+                    // Sleek pill toggle switch
+                    float tw = 40.0f * S, th = 20.0f * S;
+                    float tx = rowX + rowW - 12.0f * S - tw;
+                    float ty = ry + (rh - th) * 0.5f;
+                    D3DCOLOR trackCol = rows[r].toggleVal
+                        ? pinkAccent
+                        : (sel ? UI::RGBA(90, 96, 110, 210) : UI::RGBA(72, 74, 90, 185));
+                    gfx.DrawRoundedRect(tx, ty, tw, th, th * 0.5f, trackCol, 8);
+                    float knobX = rows[r].toggleVal ? (tx + tw - th * 0.5f) : (tx + th * 0.5f);
+                    gfx.DrawCircle(knobX, ty + th * 0.5f, th * 0.38f, UI::RGBA(252, 254, 255, 255), 14);
+                } else {
+                    // Enum value with subtle badge
+                    std::string vStr = sel ? ("< " + rows[r].valueText + " >") : rows[r].valueText;
+                    gfx.DrawText(vStr.c_str(), rowX + rowW - 12.0f * S, textY, UI::FontStyle::BebasCaps, 18.0f * S,
+                        sel ? UI::RGBA(20, 22, 30, 255) : UI::RGBA(244, 246, 252, 245), UI::Align::Right, false);
+                }
+                ry += rh;
+            }
+
+            // Bottom Description inside panel
+            gfx.DrawText(rows[photoRowIdx].desc, px + 16.0f * S, py + ph - 44.0f * S, UI::FontStyle::Coolvetica, 13.5f * S,
+                UI::RGBA(218, 222, 236, 232), UI::Align::Left, false);
+
+            // Saved Photo toast banner (top-center)
+            if (photoSavedToastTimer > 0.01f) {
+                float ta = std::min(1.0f, photoSavedToastTimer * 1.5f);
+                DrawGta6OutlinedText("PHOTO SAVED TO SCREENSHOTS", sw * 0.5f, 34.0f * S, UI::FontStyle::BebasCaps, 22.0f * S,
+                    UI::RGBA(110, 242, 168, 255), UI::Align::Center, ta);
+            }
+
+            // =================================================================
+            // BOTTOM-RIGHT STACKED CONTROL LEGEND (Exact Reference Match!)
+            // =================================================================
+            struct LegendItem { const char* label; const char* key1; const char* key2; };
+            static const LegendItem kLegend[] = {
+                { "ZOOM",            "SCROLL", nullptr },
+                { "MOVE",            "WASD",   "C/Z"   },
+                { "ANGLE",           "MOUSE",  nullptr },
+                { "MENU",            "ARROWS", nullptr },
+                { "HIDE UI",         "H",      nullptr },
+                { "RESET CAMERA",    "R",      nullptr },
+                { "RESTORE DEFAULT", "X",      nullptr },
+                { "SAVE PHOTO",      "SPACE",  nullptr },
+                { "BACK",            "ESC",    nullptr }
+            };
+            constexpr int kNumLeg = static_cast<int>(sizeof(kLegend) / sizeof(kLegend[0]));
+            const float legRight = sw - 30.0f * S;
+            const float legStep  = 31.0f * S;
+            float ly = sh - 34.0f * S - (kNumLeg - 1) * legStep;
+
+            for (int i = 0; i < kNumLeg; ++i) {
+                float curRight = legRight;
+                auto drawKeyBadge = [&](const char* k) {
+                    size_t len = std::strlen(k);
+                    float bh = 22.0f * S;
+                    float bw = (len == 1) ? bh : (std::max(38.0f * S, static_cast<float>(len) * 10.5f * S + 14.0f * S));
+                    float bx = curRight - bw;
+                    float by = ly - bh * 0.5f;
+                    if (len == 1) {
+                        gfx.DrawCircle(bx + bw * 0.5f, ly, bh * 0.5f, UI::RGBA(248, 250, 255, 245), 18);
+                    } else {
+                        gfx.DrawRoundedRect(bx, by, bw, bh, 5.0f * S, UI::RGBA(248, 250, 255, 245), 6);
+                    }
+                    gfx.DrawText(k, bx + bw * 0.5f, ly - 7.0f * S, UI::FontStyle::BebasCaps, 14.5f * S,
+                        UI::RGBA(14, 16, 22, 255), UI::Align::Center, false);
+                    curRight = bx - 6.0f * S;
+                };
+                if (kLegend[i].key2) drawKeyBadge(kLegend[i].key2);
+                drawKeyBadge(kLegend[i].key1);
+                DrawGta6OutlinedText(kLegend[i].label, curRight - 6.0f * S, ly - 10.0f * S, UI::FontStyle::BebasCaps, 19.5f * S,
+                    UI::RGBA(250, 252, 255, 255), UI::Align::Right, 0.96f);
+                ly += legStep;
+            }
+        }
+        gfx.EndFrame();
+    }
+
+    void SetMapPausedSEH(bool pause) {
+        __try {
+            // Use SET_TIME_SCALE(0.0f) instead of PAUSE_GAME on the render thread so GTA IV's
+            // CStreaming world loader NEVER stalls or deadlocks while the 3D Map / Photo Mode is open!
+            if (natives.setTimeScale) {
+                natives.InvokeVoid(natives.setTimeScale, pause ? 0.0f : 1.0f);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+
     void RenderFrame(IDirect3DDevice9* dev) {
         if (!timerInit) return;
         ++renderTick;
@@ -4334,7 +5643,9 @@ public:
 
         UpdateHotkeys();
         if (!cfg.enabled) {
-            if (wheelSlowMoActive || focusSlowMoApplied || mapSlowMoActive) { SetTimeScaleSEH(1.0f); wheelSlowMoActive = false; focusSlowMoApplied = false; mapSlowMoActive = false; }
+            if (photoModeOpen) { photoModeOpen = false; photoModeAtomic.store(false, std::memory_order_relaxed); SetMapPausedSEH(false); mapSlowMoActive = false; }
+            if (mapSlowMoActive) { SetMapPausedSEH(false); mapSlowMoActive = false; }
+            if (wheelSlowMoActive || focusSlowMoApplied) { SetTimeScaleSEH(1.0f); wheelSlowMoActive = false; focusSlowMoApplied = false; }
             focusActive = false;
             worldMap.Close();
             mapActiveAtomic.store(false, std::memory_order_relaxed);
@@ -4351,7 +5662,8 @@ public:
         bool showDeathOverlay = cfg.showWastedBusted && !pauseMenuOpen &&
                                 (deathOverlayAlpha > 0.01f || deathTextAlpha > 0.01f);
         if (!state.visible) {
-            if (wheelSlowMoActive || focusSlowMoApplied || mapSlowMoActive) { SetTimeScaleSEH(1.0f); wheelSlowMoActive = false; focusSlowMoApplied = false; mapSlowMoActive = false; }
+            if (mapSlowMoActive) { SetMapPausedSEH(false); mapSlowMoActive = false; }
+            if (wheelSlowMoActive || focusSlowMoApplied) { SetTimeScaleSEH(1.0f); wheelSlowMoActive = false; focusSlowMoApplied = false; }
             focusActive = false;
             wheelOpen = false;
             worldMap.Close();
@@ -4452,6 +5764,41 @@ public:
         float zTarget = (Is3DMinimapActive() && miniZoomOutTimer > 0.0f) ? 1.0f : 0.0f;
         miniZoomOutEase = Lerp(miniZoomOutEase, zTarget, 1.0f - std::exp(-9.0f * dt));
 
+        // Phase 2: Cinematic Photo Mode toggle (F6 key — avoids GTA IV's P Definition blur toggle!)
+        if (cfg.enablePhotoMode && !pauseMenuOpen && !wheelOpen && !worldMap.isOpen) {
+            HWND fg = GetForegroundWindow();
+            DWORD fgPid = 0;
+            if (fg) GetWindowThreadProcessId(fg, &fgPid);
+            bool focused = (fgPid == GetCurrentProcessId());
+            bool pNow = focused && ((GetAsyncKeyState(VK_F6) & 0x8000) != 0);
+            if (pNow && !photoKeyPrevDown) {
+                photoModeOpen = !photoModeOpen;
+                if (photoModeOpen) {
+                    photoCamInitPos   = state.camValid ? state.camPos : GTA4::Vec3{ state.pos.x, state.pos.y - 3.5f, state.pos.z + 1.4f };
+                    photoCamInitPitch = state.camValid ? state.camPitchDeg : -5.0f;
+                    photoCamInitYaw   = state.camValid ? state.camYawDeg   : state.headingDeg;
+                    photoCamInitFov   = (state.camValid && state.camFovDeg > 15.0f && state.camFovDeg < 110.0f) ? state.camFovDeg : 48.0f;
+                    ResetPhotoCamera();
+                    photoMouseDX.exchange(0, std::memory_order_relaxed);
+                    photoMouseDY.exchange(0, std::memory_order_relaxed);
+                    photoMouseDZ.exchange(0, std::memory_order_relaxed);
+                    photoHideUi = false;
+                    photoShutterFlash = 0.0f;
+                }
+                photoModeAtomic.store(photoModeOpen, std::memory_order_relaxed);
+                SetMapPausedSEH(photoModeOpen);
+                mapSlowMoActive = photoModeOpen;
+            }
+            photoKeyPrevDown = pNow;
+        } else {
+            photoKeyPrevDown = false;
+        }
+
+        if (photoModeOpen) {
+            RenderPhotoModeOverlay(dev, dt);
+            return;
+        }
+
         // GTA 6 Interactive 3D World Map toggle (M key)
         if (cfg.enable3DMap && !pauseMenuOpen && !wheelOpen) {
             bool mNow = (GetAsyncKeyState(cfg.mapKey) & 0x8000) != 0;
@@ -4463,12 +5810,12 @@ public:
                     mapMouseDY.exchange(0, std::memory_order_relaxed);
                     mapMouseDZ.exchange(0, std::memory_order_relaxed);
                     mapRefreshRequested.store(true, std::memory_order_relaxed);
-                    SetTimeScaleSEH(0.0f);
+                    SetMapPausedSEH(true);
                     mapSlowMoActive = true;
                 } else {
                     worldMap.Close();
                     mapActiveAtomic.store(false, std::memory_order_relaxed);
-                    if (mapSlowMoActive) { SetTimeScaleSEH(1.0f); mapSlowMoActive = false; }
+                    if (mapSlowMoActive) { SetMapPausedSEH(false); mapSlowMoActive = false; }
                 }
             }
             mapKeyDown = mNow;
@@ -4477,7 +5824,7 @@ public:
             if (worldMap.isOpen) {
                 worldMap.Close();
                 mapActiveAtomic.store(false, std::memory_order_relaxed);
-                if (mapSlowMoActive) { SetTimeScaleSEH(1.0f); mapSlowMoActive = false; }
+                if (mapSlowMoActive) { SetMapPausedSEH(false); mapSlowMoActive = false; }
             }
         }
 
@@ -4491,7 +5838,7 @@ public:
             if (!worldMap.UpdateInput(dt, sw, sh, cfg.uiScale, mdx, mdy, mdz, state.pos.x, state.pos.y, renderMapMarkers)) {
                 mapActiveAtomic.store(false, std::memory_order_relaxed);
                 escSwallowUntilMs.store(GetTickCount64() + 350, std::memory_order_relaxed);
-                if (mapSlowMoActive) { SetTimeScaleSEH(1.0f); mapSlowMoActive = false; }
+                if (mapSlowMoActive) { SetMapPausedSEH(false); mapSlowMoActive = false; }
             } else if (gfx.BeginFrame(dev)) {
                 char clkBuf[32]{};
                 if (cfg.clock24Hour) {
@@ -4535,21 +5882,22 @@ public:
         if (cfg.show3DTurnSigns && !wheelOpen) Draw3DTurnSign(S);
         if (cfg.showDamageArcs  && !wheelOpen) DrawDamageArcs(S);
         if (cfg.showCustomReticle && !wheelOpen) DrawCustomReticle(S, dt);
-        if (cfg.showKillMarker  && killFlashTimer > 0.001f && !wheelOpen) DrawKillMarker(S);
+        if (cfg.showKillMarker && (killFlashTimer > 0.001f || armorBreakTimer > 0.001f) && !wheelOpen) DrawKillMarker(S);
 
         if (wheelAlpha > 0.01f) DrawWeaponWheelBackdrop(S);
         else gfx.ReleaseBlurTargets();
+        if (healGlowTimer > 0.01f) DrawHealEdgeGlow(S);
         statusBarsBottomY = 26.0f * S;
         if (cfg.showStatusBars) DrawDynamicStatusBars(S);
         if (cfg.showCustomTooltips && tooltipAlpha > 0.01f) DrawCustomTooltip(S);
-        if (cfg.showCompass && !wheelOpen) DrawCompass(S);
+        if (cfg.showCompass && !wheelOpen && radioSwitchAlpha < 0.05f) DrawCompass(S);
         if (cfg.showIslandLogos && islandBannerTimer > 0.01f && !wheelOpen) DrawIslandBanner(S);
         if (cfg.showCustomRadioHud && radioSwitchAlpha > 0.01f) DrawRadioSwitcher(S);
         if (cfg.showLcpdDispatch && dispatchAlpha > 0.01f) DrawLcpdDispatch(S);
         if (cfg.showWantedStars || cfg.showWeaponTopRight) DrawTopRightCluster(S);
         if (cfg.showRadarOverlay && !wheelOpen) DrawAlignedRadarAndCards(S);
         if (!wheelOpen) DrawRefuelAndSwapPrompts(S);
-        if (cfg.showCashDeltas && !cashDeltas.empty() && !wheelOpen) DrawCashNotifications(S);
+        if (!cashDeltas.empty() && !wheelOpen) DrawCashNotifications(S);
         if (cfg.showNpcPrompt && npcPromptAlpha > 0.01f && !wheelOpen) DrawNpcInteractionPrompt(S);
         if (cfg.showCustomMission && missionTitleAlpha > 0.01f && !wheelOpen) DrawMissionTitle(S);
         if (cfg.showCustomSubtitles && subtitleAlpha > 0.01f && !wheelOpen) DrawCustomSubtitles(S);
@@ -4596,114 +5944,63 @@ private:
         if (!state.inVehicle || !state.gps.active || !state.gps.hasTurnPos) return;
         if (state.gps.turnType == UI::TurnType::Straight) return;
         float dist = state.gps.distToTurnM;
-        if (dist < 7.0f || dist > 145.0f) return;
+        if (dist < 7.0f || dist > 135.0f) return;
 
         float sx = 0.0f, sy = 0.0f, depth = 0.0f;
         if (!ProjectWorldToScreen(state.gps.turnWorldPos, sx, sy, depth)) return;
 
-        // Also project street-level anchor point below the floating beacon for holographic light beam!
-        GTA4::Vec3 groundPos = { state.gps.turnWorldPos.x, state.gps.turnWorldPos.y, state.gps.turnWorldPos.z - 3.0f };
-        float gx = sx, gy = sy + 42.0f * S, gDepth = depth;
-        bool hasGround = ProjectWorldToScreen(groundPos, gx, gy, gDepth);
-        if (!hasGround || gy <= sy + 8.0f * S) gy = sy + 44.0f * S;
-
-        float margin = 46.0f * S;
+        float margin = 48.0f * S;
         if (sx < margin || sx > gfx.screenW - margin || sy < margin || sy > gfx.screenH - margin) return;
 
-        float fadeFar  = Clamp01((145.0f - dist) / 36.0f);
+        float fadeFar  = Clamp01((135.0f - dist) / 34.0f);
         float fadeNear = Clamp01((dist - 7.0f) / 8.0f);
-        float alpha    = fadeFar * fadeNear * 0.94f;
+        float alpha    = fadeFar * fadeNear * 0.92f;
         if (alpha <= 0.02f) return;
 
-        float pScale = std::max(0.72f, std::min(1.22f, 46.0f / std::max(12.0f, depth)));
-        float discR  = 21.0f * S * pScale;
+        // Subtle GTA 4 / GTA 6 minimalist scale & speed cue (no sci-fi beams, no pulsing rings!)
+        float pScale = std::max(0.76f, std::min(1.12f, 44.0f / std::max(14.0f, depth)));
+        float discR  = 17.5f * S * pScale;
 
-        // Forza-style braking speed tint!
         float safeSpd = (state.gps.turnAngleDeg >= 108.0f) ? 11.5f
                       : (state.gps.turnAngleDeg >= 68.0f ? 16.5f : 23.0f);
-        bool brakeNow = false;
-        D3DCOLOR accent = UI::RGBA(44, 229, 167, static_cast<uint8_t>(250 * alpha)); // Mint green
-        if (state.gps.turnType != UI::TurnType::Arrived && dist < 95.0f) {
-            if (state.speedMs > safeSpd + 8.5f) {
-                brakeNow = true;
-                float pulse = 0.84f + 0.16f * std::sin(elapsedSec * 13.0f);
-                accent = UI::RGBA(252, 74, 98, static_cast<uint8_t>(255 * alpha * pulse)); // Coral red: BRAKE!
-            } else if (state.speedMs > safeSpd + 3.0f) {
-                accent = UI::RGBA(252, 198, 62, static_cast<uint8_t>(252 * alpha)); // Amber: fast approach
-            }
-        }
+        bool brakeNow = (state.gps.turnType != UI::TurnType::Arrived && dist < 85.0f && state.speedMs > safeSpd + 8.5f);
 
-        // 1) Holographic Vertical Anchor Light Beam (fades smoothly from floating disc down to street!)
-        float beamTop = sy + discR * 0.65f;
-        float beamBot = std::min(gy, sy + 72.0f * S * pScale);
-        float beamH   = std::max(16.0f * S * pScale, beamBot - beamTop);
-        float shaftW  = 11.0f * S * pScale;
-        float coreW   = 2.2f * S * pScale;
-        gfx.DrawGradientRectV(sx - shaftW * 0.5f, beamTop, shaftW, beamH,
-            UI::WithAlpha(accent, 0.24f), UI::WithAlpha(accent, 0.0f));
-        gfx.DrawGradientRectV(sx - coreW * 0.5f, beamTop, coreW, beamH,
-            UI::WithAlpha(accent, 0.78f), UI::WithAlpha(accent, 0.05f));
-        // Tiny luminous anchor dot at the base of the light beam
-        gfx.DrawCircle(sx, beamTop + beamH, 3.0f * S * pScale, UI::WithAlpha(accent, 0.55f), 14);
+        D3DCOLOR arrowCol = brakeNow
+            ? UI::RGBA(248, 92, 108, static_cast<uint8_t>(252 * alpha))
+            : UI::RGBA(248, 250, 255, static_cast<uint8_t>(248 * alpha));
+        D3DCOLOR ringCol  = brakeNow
+            ? UI::RGBA(248, 92, 108, static_cast<uint8_t>(185 * alpha))
+            : UI::RGBA(255, 255, 255, static_cast<uint8_t>(52 * alpha));
 
-        // 2) Animated Radar Pulse Ripple (speeds up as you approach or brake!)
-        float pulseSpd = brakeNow ? 2.6f : (dist < 45.0f ? 1.85f : 1.15f);
-        float phase    = std::fmod(elapsedSec * pulseSpd, 1.0f);
-        float ripR     = discR * (0.95f + phase * 0.78f);
-        float ripAlpha = (1.0f - phase) * (1.0f - phase) * 0.55f;
-        if (ripAlpha > 0.02f) {
-            gfx.DrawRingArc(sx, sy, std::max(1.0f, ripR - 2.0f * S * pScale), ripR, 0.0f, 360.0f,
-                UI::WithAlpha(accent, ripAlpha), 36);
-        }
+        // 1) Compact matte charcoal circular badge + subtle hairline ring
+        gfx.DrawCircle(sx, sy, discR + 1.0f * S, UI::RGBA(8, 10, 14, static_cast<uint8_t>(160 * alpha)), 28);
+        gfx.DrawCircle(sx, sy, discR, UI::RGBA(16, 19, 24, static_cast<uint8_t>(208 * alpha)), 28);
+        gfx.DrawRingArc(sx, sy, discR - 1.3f * S, discR, 0.0f, 360.0f, ringCol, 28);
+        gfx.DrawTurnArrow(sx, sy, discR * 1.16f, state.gps.turnType, arrowCol);
 
-        // 3) Soft Ambient Halo + Borderless Translucent Frosted Disc (ZERO borders!)
-        gfx.DrawCircle(sx, sy, discR * 1.24f, UI::WithAlpha(accent, 0.16f), 28);
-        gfx.DrawCircle(sx, sy, discR, UI::RGBA(10, 14, 20, static_cast<uint8_t>(182 * alpha)), 32);
-
-        // 4) Animated Cascading Directional Chevrons ('<<<' or '>>>') flanking the beacon!
-        bool isLeft  = (state.gps.turnType == UI::TurnType::TurnLeft  || state.gps.turnType == UI::TurnType::SharpLeft  || state.gps.turnType == UI::TurnType::KeepLeft);
-        bool isRight = (state.gps.turnType == UI::TurnType::TurnRight || state.gps.turnType == UI::TurnType::SharpRight || state.gps.turnType == UI::TurnType::KeepRight);
-        if (isLeft || isRight) {
-            float dirSign = isRight ? 1.0f : -1.0f;
-            float chevSz  = 11.5f * S * pScale;
-            float chevT   = std::max(1.8f, 2.2f * S * pScale);
-            for (int c = 0; c < 3; ++c) {
-                // Smooth traveling wave moving outward in the turn direction!
-                float wave = std::fmod(elapsedSec * 2.8f - c * 0.28f + 10.0f, 1.0f);
-                float ca   = std::sin(wave * UI::kPi);
-                ca = 0.18f + 0.82f * ca * ca;
-                float cx = sx + dirSign * (discR + (8.5f + c * 9.0f) * S * pScale);
-                gfx.DrawChevron(cx, sy, chevSz, isRight, UI::WithAlpha(accent, ca * 0.92f), chevT);
-            }
-        }
-
-        // 5) Crisp Turn Arrow centered inside the borderless frosted disc
-        gfx.DrawTurnArrow(sx, sy, discR * 1.24f, state.gps.turnType, accent);
-
-        // 6) Borderless ALL CAPS Bebas Neue Action + Distance Readout floating above the disc!
+        // 2) Minimalist outlined Bebas Neue distance + short turn word cleanly above the badge
         const char* shortDir = "TURN";
         switch (state.gps.turnType) {
-            case UI::TurnType::TurnLeft:   shortDir = brakeNow ? "BRAKE - LEFT"  : "LEFT"; break;
-            case UI::TurnType::TurnRight:  shortDir = brakeNow ? "BRAKE - RIGHT" : "RIGHT"; break;
+            case UI::TurnType::TurnLeft:   shortDir = brakeNow ? "BRAKE LEFT"  : "LEFT"; break;
+            case UI::TurnType::TurnRight:  shortDir = brakeNow ? "BRAKE RIGHT" : "RIGHT"; break;
             case UI::TurnType::KeepLeft:   shortDir = "KEEP LEFT"; break;
             case UI::TurnType::KeepRight:  shortDir = "KEEP RIGHT"; break;
-            case UI::TurnType::SharpLeft:  shortDir = brakeNow ? "BRAKE - SHARP L" : "SHARP LEFT"; break;
-            case UI::TurnType::SharpRight: shortDir = brakeNow ? "BRAKE - SHARP R" : "SHARP RIGHT"; break;
+            case UI::TurnType::SharpLeft:  shortDir = brakeNow ? "BRAKE LEFT"  : "SHARP LEFT"; break;
+            case UI::TurnType::SharpRight: shortDir = brakeNow ? "BRAKE RIGHT" : "SHARP RIGHT"; break;
             case UI::TurnType::UTurn:      shortDir = "U-TURN"; break;
-            case UI::TurnType::Arrived:    shortDir = "DESTINATION"; break;
+            case UI::TurnType::Arrived:    shortDir = "ARRIVED"; break;
             default: break;
         }
         std::string dStr = FormatDistance(dist, cfg.useMph);
 
-        float distFontSz = 22.0f * S * pScale;
-        float dirFontSz  = 14.5f * S * pScale;
-        float textBotY   = sy - discR - 5.0f * S * pScale;
+        float distFontSz = 19.0f * S * pScale;
+        float dirFontSz  = 12.5f * S * pScale;
+        float textBotY   = sy - discR - 4.0f * S * pScale;
 
-        // Distance (big punchy Bebas Neue) + Direction header right above it
-        gfx.DrawText(dStr, sx, textBotY - distFontSz, UI::FontStyle::BebasCaps, distFontSz,
-            UI::RGBA(254, 255, 255, static_cast<uint8_t>(252 * alpha)), UI::Align::Center, true);
-        gfx.DrawText(shortDir, sx, textBotY - distFontSz - dirFontSz + 1.0f * S * pScale, UI::FontStyle::BebasCaps, dirFontSz,
-            brakeNow ? accent : UI::WithAlpha(accent, 0.96f), UI::Align::Center, true);
+        DrawGta6OutlinedText(dStr.c_str(), sx, textBotY - distFontSz, UI::FontStyle::BebasCaps, distFontSz,
+            UI::RGBA(252, 254, 255, 255), UI::Align::Center, alpha);
+        DrawGta6OutlinedText(shortDir, sx, textBotY - distFontSz - dirFontSz + 1.0f * S * pScale, UI::FontStyle::BebasCaps, dirFontSz,
+            brakeNow ? UI::RGBA(248, 92, 108, 255) : UI::RGBA(205, 212, 224, 255), UI::Align::Center, alpha * 0.92f);
     }
 
     // =========================================================================
@@ -4814,27 +6111,56 @@ private:
     }
 
     void DrawKillMarker(float S) {
-        if (killFlashTimer <= 0.001f) return;
-        float tNorm = Clamp01(killFlashTimer / 0.30f);
-        float a = std::min(1.0f, tNorm * 1.45f);
         float cx = gfx.screenW * 0.5f;
         float cy = gfx.screenH * 0.5f;
-        float pop = 1.0f + (1.0f - tNorm) * 0.30f;
+
+        // Blue Armor-Shatter Pips (burst outward when breaking armored NOOSE / high-heat enemies!)
+        if (armorBreakTimer > 0.001f) {
+            float at = Clamp01(armorBreakTimer / 0.42f);
+            float aa = std::min(1.0f, at * 1.4f);
+            float spread = (11.0f + (1.0f - at) * 14.0f) * S;
+            float len    = 5.5f * S;
+            D3DCOLOR blue = UI::RGBA(72, 198, 255, static_cast<uint8_t>(255 * aa));
+            D3DCOLOR sh   = UI::RGBA(0, 0, 0, static_cast<uint8_t>(160 * aa));
+            const float dirs[4][2] = { {0, -1}, {1, 0}, {0, 1}, {-1, 0} };
+            for (int i = 0; i < 4; ++i) {
+                float x1 = cx + dirs[i][0] * spread, y1 = cy + dirs[i][1] * spread;
+                float x2 = cx + dirs[i][0] * (spread + len), y2 = cy + dirs[i][1] * (spread + len);
+                gfx.DrawLine(x1 + 1.0f, y1 + 1.0f, x2 + 1.0f, y2 + 1.0f, 2.4f * S, sh);
+                gfx.DrawLine(x1, y1, x2, y2, 2.4f * S, blue);
+            }
+        }
+
+        if (killFlashTimer <= 0.001f) return;
+        float maxT  = killWasHeadshot ? 0.36f : 0.30f;
+        float tNorm = Clamp01(killFlashTimer / maxT);
+        float a     = std::min(1.0f, tNorm * 1.45f);
+        float pop   = 1.0f + (1.0f - tNorm) * 0.30f;
         float inner = 5.5f * S * pop;
-        float outer = 13.0f * S * pop;
+        float outer = (killWasHeadshot ? 15.0f : 13.0f) * S * pop;
         float thick = std::max(2.0f, 2.4f * S);
 
         D3DCOLOR sh  = UI::RGBA(0, 0, 0, static_cast<uint8_t>(170 * a));
-        D3DCOLOR red = UI::RGBA(255, 62, 78, static_cast<uint8_t>(255 * a));
+        D3DCOLOR col = killWasHeadshot
+            ? UI::RGBA(255, 212, 68, static_cast<uint8_t>(255 * a)) // Gold Headshot Double-X!
+            : UI::RGBA(255, 62, 78, static_cast<uint8_t>(255 * a));  // Crisp Red Kill X!
 
-        auto drawDiag = [&](float dx, float dy) {
-            gfx.DrawLine(cx + dx * inner + 1.0f, cy + dy * inner + 1.0f, cx + dx * outer + 1.0f, cy + dy * outer + 1.0f, thick, sh);
-            gfx.DrawLine(cx + dx * inner, cy + dy * inner, cx + dx * outer, cy + dy * outer, thick, red);
+        auto drawDiag = [&](float dx, float dy, float r0, float r1, D3DCOLOR c) {
+            gfx.DrawLine(cx + dx * r0 + 1.0f, cy + dy * r0 + 1.0f, cx + dx * r1 + 1.0f, cy + dy * r1 + 1.0f, thick, sh);
+            gfx.DrawLine(cx + dx * r0, cy + dy * r0, cx + dx * r1, cy + dy * r1, thick, c);
         };
-        drawDiag(-1.0f, -1.0f);
-        drawDiag( 1.0f, -1.0f);
-        drawDiag(-1.0f,  1.0f);
-        drawDiag( 1.0f,  1.0f);
+        drawDiag(-1.0f, -1.0f, inner, outer, col);
+        drawDiag( 1.0f, -1.0f, inner, outer, col);
+        drawDiag(-1.0f,  1.0f, inner, outer, col);
+        drawDiag( 1.0f,  1.0f, inner, outer, col);
+        if (killWasHeadshot) {
+            D3DCOLOR innerGold = UI::RGBA(255, 248, 210, static_cast<uint8_t>(240 * a));
+            float i0 = inner * 0.55f, i1 = inner * 0.92f;
+            drawDiag(-1.0f, -1.0f, i0, i1, innerGold);
+            drawDiag( 1.0f, -1.0f, i0, i1, innerGold);
+            drawDiag(-1.0f,  1.0f, i0, i1, innerGold);
+            drawDiag( 1.0f,  1.0f, i0, i1, innerGold);
+        }
     }
 
     void DrawDynamicStatusBars(float S) {
@@ -5376,97 +6702,205 @@ private:
     }
 
     // =========================================================================
-    // 2C. CUSTOM MODERN RADIO SWITCHER UNDER COMPASS (Replaces Vanilla & Cop Scanner!)
-    //     Shows colored station logo, Bebas Neue station name, and Coolvetica ZiT Song & Artist!
+    // 2C. GTA 6 HORIZONTAL 5-TILE CAROUSEL RADIO SWITCHER
+    //     Dynamically mirrors GTA IV's EXACT in-game radio index order (0..N-1 + OFF)
+    //     via GET_RADIO_NAME so scrolling moves 1 exact tile left/right every notch!
     // =========================================================================
     void DrawRadioSwitcher(float S) {
-        if (radioSwitchAlpha <= 0.01f) return;
+        if (radioSwitchAlpha <= 0.01f) { radioCarouselInit = false; return; }
         const float a  = radioSwitchAlpha;
         const float cx = gfx.screenW * 0.5f;
-        const float y0 = 64.0f * S;
-        const float h  = 46.0f * S;
-        const float r  = 9.0f * S;
 
-        std::string stTitle = state.radio.active
-            ? TruncateWithEllipsis(state.radio.stationName, 26)
-            : "RADIO OFF";
-        std::string subLine;
-        if (!state.radio.active) {
-            subLine = "Audio Muted";
-        } else if (!state.radio.songTitle.empty() && !state.radio.artistName.empty()) {
-            subLine = TruncateWithEllipsis(state.radio.artistName + " - " + state.radio.songTitle, 38);
-        } else if (!state.radio.songTitle.empty()) {
-            subLine = TruncateWithEllipsis(state.radio.songTitle, 38);
-        } else {
-            subLine = state.radio.retuning ? "Tuning..." : "On Air";
+        struct RadioBrandStyle {
+            const char* icon;
+            uint32_t    bgTop;
+            uint32_t    bgBot;
+        };
+        static const RadioBrandStyle kBrands[] = {
+            { "vladivostok_col.png",        0x7A1624, 0x26080E },
+            { "beat_col.png",               0xC88A14, 0x281804 },
+            { "lrr_col.png",                0xB83214, 0x2E0B06 },
+            { "electrochoc_col.png",        0x2298C8, 0x3E1266 },
+            { "radiobroker_col.png",        0x1E6C74, 0x10222A },
+            { "thevibe_col.png",            0x9E2668, 0x2A0B24 },
+            { "k109_col.png",               0x7222A8, 0xC44882 },
+            { "fusion_col.png",             0xC46218, 0x243448 },
+            { "jnr_col.png",                0x1E5E8C, 0x122034 },
+            { "thejourney_col.png",         0x142A5E, 0x0A1026 },
+            { "lchc_col.png",               0x8C1218, 0x1A0608 },
+            { "vicecityfm_col.png",         0xE83E98, 0x28A6C8 },
+            { "theclassics_col.png",        0x8A1E28, 0x1C1E28 },
+            { "if99_col.png",               0xD47C18, 0x1E5840 },
+            { "tuffgong_col.png",           0x1C7A34, 0xB88C14 },
+            { "massiveb_col.png",           0xD09A12, 0x1A5222 },
+            { "sanjuan_col.png",            0xD8501A, 0x8A1E3E },
+            { "ramjamfm_col.png",           0x1C6E2E, 0x8E2418 },
+            { "selfactualizationfm_col.png",0x3A6EA8, 0x5E3888 },
+            { "independence_col.png",       0x244888, 0x7A1E2A },
+            { "integrity_col.png",          0x4E5A68, 0x1A2028 },
+            { "wktt_col.png",               0x982428, 0x1E2E52 },
+            { "plr_col.png",                0x2E6280, 0x162632 }
+        };
+
+        auto lookupBrand = [&](const std::string& ic, uint32_t& top, uint32_t& bot) {
+            top = 0x22262E; bot = 0x121418;
+            for (const auto& b : kBrands) {
+                if (ic == b.icon) { top = b.bgTop; bot = b.bgBot; return; }
+            }
+        };
+
+        // Build exact runtime station list in GTA IV's TRUE internal index order (0, 1, 2, ..., OFF)!
+        struct LiveRadioEntry {
+            int32_t     gameIdx;
+            std::string icon;
+            std::string name;
+            uint32_t    bgTop;
+            uint32_t    bgBot;
+        };
+        static std::vector<LiveRadioEntry> s_stations;
+        if (s_stations.empty() && natives.getRadioName) {
+            for (int32_t gi = 0; gi < 28; ++gi) {
+                const char* rName = nullptr;
+                __try { rName = natives.Invoke<const char*>(natives.getRadioName, gi); } __except (EXCEPTION_EXECUTE_HANDLER) { rName = nullptr; }
+                if (!rName || !rName[0]) break;
+                if (_stricmp(rName, "OFF") == 0 || _stricmp(rName, "RADIO_OFF") == 0) continue;
+                std::string locSt;
+                if (natives.getStringFromTextFile) {
+                    __try {
+                        const char* loc = natives.Invoke<const char*>(natives.getStringFromTextFile, rName);
+                        if (loc && loc[0] && std::strstr(loc, "NULL") == nullptr && std::strcmp(loc, rName) != 0) locSt = loc;
+                    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+                }
+                std::string disp, ic;
+                ResolveRadioMeta(rName, locSt, disp, ic);
+                uint32_t bt = 0x22262E, bb = 0x121418;
+                lookupBrand(ic, bt, bb);
+                s_stations.push_back({ gi, ic, disp, bt, bb });
+            }
+            s_stations.push_back({ 255, "", "RADIO OFF", 0x22262E, 0x121418 });
+        }
+        if (s_stations.empty()) return;
+        const int kNumSt = static_cast<int>(s_stations.size());
+
+        // Find exact carousel index matching live hovered station (or currently tuned station)
+        int32_t hoverIdx  = liveRadioHoverIdx.load(std::memory_order_relaxed);
+        bool radioHudLive = (renderTick >= lastRadioSwitchTick) && ((renderTick - lastRadioSwitchTick) <= 6);
+        int32_t targetGameIdx = (radioHudLive && hoverIdx >= 0) ? hoverIdx : state.radio.stationIdx;
+
+        int curIdx = kNumSt - 1; // default RADIO OFF
+        bool liveActive = false;
+        if (targetGameIdx >= 0 && targetGameIdx != 255) {
+            for (int i = 0; i < kNumSt - 1; ++i) {
+                if (s_stations[i].gameIdx == targetGameIdx) {
+                    curIdx = i;
+                    liveActive = true;
+                    break;
+                }
+            }
         }
 
-        const float stFontSz  = 18.5f * S;
-        const float subFontSz = 12.5f * S;
-        float textW = std::max(
-            gfx.MeasureTextWidth(stTitle, UI::FontStyle::BebasCaps, stFontSz),
-            gfx.MeasureTextWidth(subLine, UI::FontStyle::Coolvetica, subFontSz));
-        textW = std::max(textW, 138.0f * S);
+        if (!radioCarouselInit) {
+            radioCarouselPos  = static_cast<float>(curIdx);
+            radioCarouselInit = true;
+        } else {
+            float diff = static_cast<float>(curIdx) - radioCarouselPos;
+            while (diff >  kNumSt * 0.5f) diff -= static_cast<float>(kNumSt);
+            while (diff < -kNumSt * 0.5f) diff += static_cast<float>(kNumSt);
+            radioCarouselPos += diff * 0.30f;
+            while (radioCarouselPos < 0.0f)    radioCarouselPos += static_cast<float>(kNumSt);
+            while (radioCarouselPos >= kNumSt) radioCarouselPos -= static_cast<float>(kNumSt);
+        }
 
-        const float arrowPad = 22.0f * S;
-        const float logoSz   = 34.0f * S;
-        const float eqW      = state.radio.active ? (20.0f * S) : 0.0f;
-        const float totalW   = arrowPad + logoSz + 10.0f * S + textW + (state.radio.active ? (10.0f * S + eqW) : 0.0f) + arrowPad;
-        const float x0       = cx - totalW * 0.5f;
+        const float tileBase = 74.0f * S;
+        const float tileAct  = 86.0f * S;
+        const float tileGap  = 10.0f * S;
+        const float rowCy    = 112.0f * S;
+        const float stepX    = tileBase + tileGap;
 
-        // Sleek matching horizontal rounded glass strip
-        gfx.DrawRoundedRect(x0, y0, totalW, h, r,
-            UI::RGBA(16, 20, 27, static_cast<uint8_t>(228 * a)), 10);
-        gfx.DrawRoundedRectOutline(x0, y0, totalW, h, r,
-            UI::RGBA(255, 255, 255, static_cast<uint8_t>(42 * a)), 1.0f * S, 10);
+        int baseIdx   = static_cast<int>(std::floor(radioCarouselPos + 0.5f)) % kNumSt;
+        float fracOff = radioCarouselPos - std::floor(radioCarouselPos + 0.5f);
 
-        // Subtle left & right scroll chevrons
-        D3DCOLOR chevCol = UI::RGBA(180, 192, 210, static_cast<uint8_t>(165 * a));
-        gfx.DrawChevron(x0 + 11.0f * S, y0 + h * 0.5f, 8.5f * S, false, chevCol, 1.5f * S);
-        gfx.DrawChevron(x0 + totalW - 11.0f * S, y0 + h * 0.5f, 8.5f * S, true, chevCol, 1.5f * S);
+        auto rgbAlpha = [](uint32_t rgb, uint8_t alphaByte) -> D3DCOLOR {
+            return UI::RGBA(static_cast<uint8_t>((rgb >> 16) & 0xFF),
+                            static_cast<uint8_t>((rgb >> 8)  & 0xFF),
+                            static_cast<uint8_t>(rgb & 0xFF), alphaByte);
+        };
 
-        // Native colored radio logo badge
-        float lx = x0 + arrowPad;
-        float ly = y0 + (h - logoSz) * 0.5f;
-        gfx.DrawRoundedRect(lx, ly, logoSz, logoSz, 6.0f * S,
-            UI::RGBA(10, 13, 19, static_cast<uint8_t>(215 * a)), 8);
-        if (state.radio.active) {
-            const UI::CachedTexture* radioTex = GetRadioIcon(state.radio.iconFile);
-            if (radioTex) {
-                gfx.DrawImageFit(radioTex, lx + 2.5f * S, ly + 2.5f * S, logoSz - 5.0f * S, logoSz - 5.0f * S,
-                    UI::RGBA(255, 255, 255, static_cast<uint8_t>(255 * a)), UI::Align::Center, false);
+        for (int off = -2; off <= 2; ++off) {
+            int idx = (baseIdx + off + kNumSt * 4) % kNumSt;
+            float relPos = static_cast<float>(off) - fracOff;
+            float absRel = std::fabs(relPos);
+            float centerWeight = Clamp01(1.0f - absRel);
+            float sz = tileBase + (tileAct - tileBase) * centerWeight;
+            float tx = cx + relPos * (stepX + 4.0f * S);
+            float x0 = tx - sz * 0.5f;
+            float y0 = rowCy - sz * 0.5f;
+            float tileA = a * Clamp01(1.0f - std::max(0.0f, absRel - 1.0f) * 0.34f);
+
+            uint8_t bgA = static_cast<uint8_t>((238.0f * (0.78f + 0.22f * centerWeight)) * tileA);
+            gfx.DrawGradientRectV(x0, y0, sz, sz, rgbAlpha(s_stations[idx].bgTop, bgA), rgbAlpha(s_stations[idx].bgBot, bgA));
+
+            if (!s_stations[idx].icon.empty()) {
+                const UI::CachedTexture* tex = GetRadioIcon(s_stations[idx].icon);
+                if (tex) {
+                    gfx.DrawImageFit(tex, x0 + 5.0f * S, y0 + 5.0f * S, sz - 10.0f * S, sz - 10.0f * S,
+                        UI::RGBA(255, 255, 255, static_cast<uint8_t>(255 * tileA)), UI::Align::Center, true);
+                } else {
+                    gfx.DrawText("FM", tx, rowCy - 10.0f * S, UI::FontStyle::BebasCaps, 22.0f * S,
+                        UI::RGBA(220, 228, 240, static_cast<uint8_t>(240 * tileA)), UI::Align::Center, false);
+                }
             } else {
-                gfx.DrawText("FM", lx + logoSz * 0.5f, ly + logoSz * 0.5f - 8.0f * S, UI::FontStyle::BebasCaps, 16.0f * S,
-                    UI::RGBA(54, 230, 174, static_cast<uint8_t>(240 * a)), UI::Align::Center, false);
+                gfx.DrawText("OFF", tx, rowCy - 11.0f * S, UI::FontStyle::BebasCaps, 24.0f * S,
+                    UI::RGBA(210, 218, 228, static_cast<uint8_t>(235 * tileA)), UI::Align::Center, false);
             }
-        } else {
-            gfx.DrawText("OFF", lx + logoSz * 0.5f, ly + logoSz * 0.5f - 7.5f * S, UI::FontStyle::BebasCaps, 14.0f * S,
-                UI::RGBA(145, 155, 172, static_cast<uint8_t>(210 * a)), UI::Align::Center, false);
-        }
 
-        // Bebas Neue Station Name + Coolvetica Song & Artist
-        float tx = lx + logoSz + 10.0f * S;
-        gfx.DrawText(stTitle, tx, y0 + 5.0f * S, UI::FontStyle::BebasCaps, stFontSz,
-            state.radio.active ? UI::RGBA(252, 254, 255, static_cast<uint8_t>(255 * a))
-                               : UI::RGBA(175, 185, 200, static_cast<uint8_t>(220 * a)),
-            UI::Align::Left, false);
-        gfx.DrawText(subLine, tx, y0 + 25.0f * S, UI::FontStyle::Coolvetica, subFontSz,
-            state.radio.active ? UI::RGBA(168, 224, 204, static_cast<uint8_t>(235 * a))
-                               : UI::RGBA(140, 150, 166, static_cast<uint8_t>(195 * a)),
-            UI::Align::Left, false);
-
-        // Animated 3-bar mint equalizer when radio is active
-        if (state.radio.active) {
-            float eqRight = x0 + totalW - arrowPad - 2.0f * S;
-            float eqBot   = y0 + h * 0.5f + 7.5f * S;
-            for (int b = 0; b < 3; ++b) {
-                float hNorm = 0.25f + 0.75f * (0.5f + 0.5f * std::sin(elapsedSec * (8.0f + b * 2.5f) + b * 1.6f));
-                float bh = (14.0f * S) * hNorm;
-                float bx = eqRight - (2 - b) * 4.5f * S - 2.6f * S;
-                gfx.DrawRoundedRect(bx, eqBot - bh, 2.6f * S, bh, 1.3f * S,
-                    UI::RGBA(54, 230, 174, static_cast<uint8_t>(238 * a)), 4);
+            if (off == 0) {
+                float bw = 2.6f * S;
+                D3DCOLOR white = UI::RGBA(252, 254, 255, static_cast<uint8_t>(255 * a));
+                gfx.DrawRect(x0 - bw, y0 - bw, sz + bw * 2.0f, bw, white);
+                gfx.DrawRect(x0 - bw, y0 + sz, sz + bw * 2.0f, bw, white);
+                gfx.DrawRect(x0 - bw, y0, bw, sz, white);
+                gfx.DrawRect(x0 + sz, y0, bw, sz, white);
             }
         }
+
+        float outerHalf = 2.0f * (stepX + 4.0f * S) + tileBase * 0.5f;
+        D3DCOLOR chevCol = UI::RGBA(244, 248, 255, static_cast<uint8_t>(235 * a));
+        gfx.DrawChevron(cx - outerHalf - 16.0f * S, rowCy, 11.0f * S, false, chevCol, 2.0f * S);
+        gfx.DrawChevron(cx + outerHalf + 16.0f * S, rowCy, 11.0f * S, true,  chevCol, 2.0f * S);
+
+        float leftX = cx - outerHalf - 44.0f * S;
+        float topY  = rowCy - 22.0f * S;
+        gfx.DrawRect(leftX - 1.4f * S, topY, 2.8f * S, 22.0f * S, UI::RGBA(225, 230, 238, static_cast<uint8_t>(220 * a)));
+        gfx.DrawCircle(leftX, topY, 5.2f * S, UI::RGBA(235, 240, 248, static_cast<uint8_t>(235 * a)), 14);
+        gfx.DrawCircle(leftX, rowCy, 11.0f * S, UI::RGBA(248, 250, 255, static_cast<uint8_t>(245 * a)), 20);
+        gfx.DrawText("R", leftX, rowCy - 6.5f * S, UI::FontStyle::BebasCaps, 14.0f * S,
+            UI::RGBA(14, 16, 20, static_cast<uint8_t>(255 * a)), UI::Align::Center, false);
+        DrawGta6OutlinedText("VEHICLE", leftX - 18.0f * S, topY - 9.0f * S, UI::FontStyle::BebasCaps, 16.5f * S,
+            UI::RGBA(215, 222, 232, 255), UI::Align::Right, a * 0.90f);
+        DrawGta6OutlinedText("RADIO", leftX - 18.0f * S, rowCy - 11.0f * S, UI::FontStyle::BebasCaps, 22.0f * S,
+            UI::RGBA(252, 254, 255, 255), UI::Align::Right, a);
+
+        float rightX = cx + outerHalf + 42.0f * S;
+        gfx.DrawCircle(rightX, rowCy, 11.0f * S, UI::RGBA(248, 250, 255, static_cast<uint8_t>(242 * a)), 20);
+        gfx.DrawText("X", rightX, rowCy - 6.5f * S, UI::FontStyle::BebasCaps, 14.0f * S,
+            UI::RGBA(14, 16, 20, static_cast<uint8_t>(255 * a)), UI::Align::Center, false);
+        DrawGta6OutlinedText(liveActive ? "TURN OFF" : "MUTED", rightX + 18.0f * S, rowCy - 10.5f * S,
+            UI::FontStyle::BebasCaps, 20.5f * S, UI::RGBA(248, 250, 255, 255), UI::Align::Left, a);
+
+        float barY = rowCy + tileAct * 0.5f + 18.0f * S;
+        float barW = 190.0f * S;
+        float barH = 4.5f * S;
+        gfx.DrawRoundedRect(cx - barW * 0.5f, barY - barH * 0.5f, barW, barH, barH * 0.5f,
+            UI::RGBA(130, 138, 150, static_cast<uint8_t>(145 * a)), 6);
+        float thumbW = std::max(14.0f * S, barW / static_cast<float>(kNumSt));
+        float frac   = radioCarouselPos / static_cast<float>(std::max(1, kNumSt - 1));
+        float thumbX = (cx - barW * 0.5f) + (barW - thumbW) * Clamp01(frac);
+        gfx.DrawRoundedRect(thumbX, barY - barH * 0.5f, thumbW, barH, barH * 0.5f,
+            UI::RGBA(252, 254, 255, static_cast<uint8_t>(250 * a)), 6);
+
+        DrawGta6OutlinedText(s_stations[curIdx].name.c_str(), cx, barY + 12.0f * S, UI::FontStyle::BebasCaps, 25.0f * S,
+            UI::RGBA(252, 254, 255, 255), UI::Align::Center, a);
     }
 
     // =========================================================================
@@ -5764,7 +7198,7 @@ private:
                 UI::RGBA(248, 250, 255, 248), UI::Align::Left, true);
         }
 
-        // Compact In-Game Clock Pill tucked cleanly at Top-Right of Minimap!
+        // Clean In-Game Clock tucked at Top-Right of Minimap (NO pill bg, NO icon!)
         if (cfg.showClockPill) {
             char timeBuf[24]{};
             if (cfg.clock24Hour) {
@@ -5775,21 +7209,9 @@ private:
                 const char* ampm = (state.clockHour >= 12) ? "PM" : "AM";
                 std::snprintf(timeBuf, sizeof(timeBuf), "%d:%02d %s", h12, state.clockMin, ampm);
             }
-            float cFontSz = 13.5f * S;
-            float tW      = gfx.MeasureTextWidth(timeBuf, UI::FontStyle::CoolveticaBold, cFontSz);
-            float iconSz  = 11.5f * S;
-            float pillPad = 8.0f * S;
-            float pillH   = 21.0f * S;
-            float pillW   = pillPad * 2.0f + iconSz + 5.0f * S + tW;
-            float pillX   = rx0 + rw - pillW - 7.5f * S;
-            float pillY   = ry0 + 7.5f * S;
-
-            gfx.DrawRoundedRect(pillX, pillY, pillW, pillH, pillH * 0.5f,
-                UI::RGBA(12, 16, 22, 208), 10);
-            gfx.DrawClockIcon(pillX + pillPad + iconSz * 0.5f, pillY + pillH * 0.5f, iconSz,
-                UI::RGBA(54, 230, 174, 245));
-            gfx.DrawText(timeBuf, pillX + pillPad + iconSz + 5.0f * S, pillY + (pillH - cFontSz) * 0.5f - 1.0f * S,
-                UI::FontStyle::CoolveticaBold, cFontSz, UI::RGBA(248, 251, 255, 250), UI::Align::Left, false);
+            float cFontSz = 14.5f * S;
+            gfx.DrawText(timeBuf, rx0 + rw - 9.0f * S, ry0 + 7.5f * S,
+                UI::FontStyle::CoolveticaBold, cFontSz, UI::RGBA(250, 252, 255, 250), UI::Align::Right, true);
         }
 
         // v12: Circular Speedometer Ring to the right of the Minimap (matches Engine/Body/Fuel rings, slightly bigger!)
@@ -5929,11 +7351,9 @@ private:
                 UI::RGBA(182, 194, 210, static_cast<uint8_t>(235 * a)), UI::Align::Left, false);
         }
 
-        // C. VEHICLE STATUS CIRCLES (Engine, Body, Fuel) — PERSIST WHILE IN VEHICLE!
-        //    When Vehicle Name card is active, smoothly expands upward to show Make + Model + Divider;
-        //    when the name card fades away, the 3 progress circles remain cleanly visible!
-        if (fuelGaugeAlpha > 0.01f || vehCardAlpha > 0.01f) {
-            float ringA = std::max(fuelGaugeAlpha, vehCardAlpha);
+        // C. VEHICLE STATUS CIRCLES (Engine, Body, Fuel) — Persistent OR Auto-Hide (Settings Toggle; H reveals!)
+        if (vehStatusAlpha > 0.01f || vehCardAlpha > 0.01f) {
+            float ringA = std::max(vehStatusAlpha, vehCardAlpha);
             float nameA = vehCardAlpha;
             const float circlesH = 42.0f * S;
             const float headerH  = 56.0f * S * nameA;
@@ -6071,84 +7491,249 @@ private:
     }
 
     // =========================================================================
-    // v11: CONTEXTUAL REFUEL PROMPT, OUT-OF-FUEL WARNING, & VEHICLE SWAP TOAST
+    // GTA 6 BORDERLESS 3D CONTEXTUAL WORLD PROMPTS (No glass box! Crisp circle keycap + outlined text + linked nodes!)
     // =========================================================================
-    void DrawRefuelAndSwapPrompts(float S) {
-        const float cx = gfx.screenW * 0.5f;
+    void DrawGta6OutlinedText(const char* text, float x, float y, UI::FontStyle style, float size,
+                              D3DCOLOR col, UI::Align align, float alpha = 1.0f) {
+        D3DCOLOR outCol = UI::RGBA(10, 12, 16, static_cast<uint8_t>(235 * alpha));
+        float o = std::max(1.2f, size * 0.055f);
+        gfx.DrawText(text, x - o, y,     style, size, outCol, align, false);
+        gfx.DrawText(text, x + o, y,     style, size, outCol, align, false);
+        gfx.DrawText(text, x,     y - o, style, size, outCol, align, false);
+        gfx.DrawText(text, x,     y + o, style, size, outCol, align, false);
+        gfx.DrawText(text, x,     y,     style, size, UI::WithAlpha(col, alpha), align, false);
+    }
 
-        // 1) Action / Vehicle Swap Toast (upper-center below compass/dispatch)
-        if (actionToastTimer > 0.01f || vehSwapToastTimer > 0.01f) {
-            bool useAction = (actionToastTimer > 0.01f);
-            float a = std::min(1.0f, (useAction ? actionToastTimer : vehSwapToastTimer) * 1.5f);
-            const char* msg = useAction ? actionToastText.c_str() : "VEHICLE SWAPPED — LCPD HEAT REDUCED";
-            D3DCOLOR accent = useAction ? actionToastCol : UI::RGBA(98, 248, 192, 255);
-            float fs = 15.0f * S;
-            float tw = gfx.MeasureTextWidth(msg, UI::FontStyle::BebasCaps, fs);
-            float pw = tw + 28.0f * S;
-            float ph = 28.0f * S;
-            float px = cx - pw * 0.5f;
-            float py = 122.0f * S;
-            gfx.DrawRoundedRect(px, py, pw, ph, ph * 0.5f, UI::RGBA(14, 18, 26, static_cast<uint8_t>(224 * a)), 10);
-            gfx.DrawRoundedRectOutline(px, py, pw, ph, ph * 0.5f, UI::WithAlpha(accent, 0.72f * a), 1.2f * S, 10);
-            gfx.DrawText(msg, cx, py + (ph - fs) * 0.5f - 0.5f * S, UI::FontStyle::BebasCaps, fs,
-                UI::WithAlpha(accent, a), UI::Align::Center, false);
+    void DrawGta6KeyCircle(float cx, float cy, float r, const char* keyChar, float holdProgress,
+                           bool activeGreen, float alpha = 1.0f) {
+        D3DCOLOR darkRim  = UI::RGBA(12, 14, 18, static_cast<uint8_t>(240 * alpha));
+        D3DCOLOR fillCol  = activeGreen
+            ? UI::RGBA(96, 242, 182, static_cast<uint8_t>(248 * alpha))
+            : UI::RGBA(228, 232, 238, static_cast<uint8_t>(242 * alpha));
+        D3DCOLOR innerRim = UI::RGBA(16, 18, 22, static_cast<uint8_t>(215 * alpha));
+
+        gfx.DrawCircle(cx, cy, r + 2.0f, darkRim, 26);
+        gfx.DrawCircle(cx, cy, r, fillCol, 26);
+        gfx.DrawRingArc(cx, cy, r - 3.2f, r - 1.4f, 0.0f, 360.0f, innerRim, 28);
+
+        if (holdProgress > 0.01f) {
+            D3DCOLOR arcCol = activeGreen
+                ? UI::RGBA(72, 248, 178, static_cast<uint8_t>(255 * alpha))
+                : UI::RGBA(255, 255, 255, static_cast<uint8_t>(255 * alpha));
+            gfx.DrawRingArc(cx, cy, r + 0.4f, r + 3.0f, -90.0f, 360.0f * Clamp01(holdProgress), arcCol, 32);
         }
 
-        // 2) Gas Station Contextual Refuel Prompt — GTA 6 Bottom-Right Style (matches RMB NPC Prompt!)
-        if (cfg.enableFuelSystem && state.inVehicle && nearGasStation && state.speedMs < 5.5f && currentFuelNorm < 0.995f) {
-            const float rx      = gfx.screenW - 36.0f * S;
-            const float bottomY = gfx.screenH - 34.0f * S;
-            const float ringR   = 15.5f * S;
-            const float botCy   = bottomY - ringR;
-            const float ringCx  = rx - ringR;
+        float fs = r * 1.15f;
+        gfx.DrawText(keyChar, cx, cy - fs * 0.50f, UI::FontStyle::BebasCaps, fs,
+            UI::RGBA(14, 16, 20, static_cast<uint8_t>(255 * alpha)), UI::Align::Center, false);
+    }
 
-            // Bottom row: "GAS STATION" + circular white ring with Gas Pump icon (matches circular RMB badge!)
-            gfx.DrawCircle(ringCx, botCy, ringR, UI::RGBA(14, 18, 24, 155), 24);
-            gfx.DrawRingArc(ringCx, botCy, ringR - 2.4f * S, ringR, 0.0f, 360.0f,
-                UI::RGBA(252, 254, 255, 248), 32);
-            gfx.DrawFuelPumpIcon(ringCx, botCy, ringR * 1.08f, UI::RGBA(252, 254, 255, 250));
+    void DrawGta6SinglePrompt(float sx, float sy, float S, const char* keyChar, const char* label,
+                              float holdProgress = 0.0f, bool showExpandDots = false, bool activeGreen = false, float alpha = 1.0f) {
+        float r = 14.5f * S;
+        DrawGta6KeyCircle(sx, sy, r, keyChar, holdProgress, activeGreen, alpha);
 
-            gfx.DrawText("GAS STATION", ringCx - ringR - 11.0f * S, botCy - 25.0f * S * 0.50f,
-                UI::FontStyle::BebasCaps, 25.0f * S, UI::RGBA(252, 254, 255, 255), UI::Align::Right, true);
+        float textX = sx + r + 11.0f * S;
+        if (showExpandDots) {
+            float dr = 11.0f * S;
+            float dx = sx + r + 7.0f * S + dr;
+            gfx.DrawCircle(dx, sy, dr + 1.8f * S, UI::RGBA(12, 14, 18, static_cast<uint8_t>(235 * alpha)), 22);
+            gfx.DrawCircle(dx, sy, dr, UI::RGBA(56, 60, 68, static_cast<uint8_t>(232 * alpha)), 22);
+            float dotR = 2.0f * S;
+            D3DCOLOR dotCol = UI::RGBA(248, 250, 255, static_cast<uint8_t>(248 * alpha));
+            gfx.DrawCircle(dx, sy - 4.8f * S, dotR, dotCol, 10);
+            gfx.DrawCircle(dx, sy,            dotR, dotCol, 10);
+            gfx.DrawCircle(dx, sy + 4.8f * S, dotR, dotCol, 10);
+            textX = dx + dr + 10.0f * S;
+        }
 
-            // Crisp horizontal white divider line
-            float divY = botCy - ringR - 10.0f * S;
-            float divW = 190.0f * S;
-            gfx.DrawRect(rx - divW, divY, divW, std::max(1.2f, 1.5f * S), UI::RGBA(252, 254, 255, 205));
+        float fs = 23.0f * S;
+        D3DCOLOR txtCol = activeGreen ? UI::RGBA(116, 248, 194, 255) : UI::RGBA(252, 254, 255, 255);
+        DrawGta6OutlinedText(label, textX, sy - fs * 0.50f, UI::FontStyle::BebasCaps, fs, txtCol, UI::Align::Left, alpha);
+    }
 
-            // Top action row: "HOLD REFUEL ($XX)" / "REFUELING XX%" + circular progress ring around [E]!
-            int estCost = std::max(1, static_cast<int>(std::round((1.0f - currentFuelNorm) * 90.0f)));
-            char actLabel[64]{};
-            if (isRefueling) {
-                std::snprintf(actLabel, sizeof(actLabel), "REFUELING %d%%", static_cast<int>(std::round(currentFuelNorm * 100.0f)));
+    void DrawGta6NodeMenuPrompt(float sx, float sy, float S, const char* keyChar,
+                                const char* const* labels, int count, int selectedIdx,
+                                float holdProgress = 0.0f, bool activeGreen = false, float alpha = 1.0f) {
+        if (count <= 0) return;
+        float stepY = 36.0f * S;
+        float rSel  = 14.5f * S;
+        float rDot  = 7.2f * S;
+
+        if (count > 1) {
+            float y0 = sy;
+            float y1 = sy + static_cast<float>(count - 1) * stepY;
+            float stemW = 3.2f * S;
+            gfx.DrawRect(sx - (stemW + 2.4f * S) * 0.5f, y0, stemW + 2.4f * S, y1 - y0,
+                UI::RGBA(12, 14, 18, static_cast<uint8_t>(235 * alpha)));
+            gfx.DrawRect(sx - stemW * 0.5f, y0, stemW, y1 - y0,
+                UI::RGBA(218, 224, 232, static_cast<uint8_t>(235 * alpha)));
+        }
+
+        float textX = sx + rSel + 12.0f * S;
+        for (int i = 0; i < count; ++i) {
+            float ny = sy + static_cast<float>(i) * stepY;
+            bool sel = (i == selectedIdx);
+            if (sel) {
+                DrawGta6KeyCircle(sx, ny, rSel, keyChar, holdProgress, activeGreen, alpha);
+                float fs = 23.5f * S;
+                D3DCOLOR col = activeGreen ? UI::RGBA(116, 248, 194, 255) : UI::RGBA(252, 254, 255, 255);
+                DrawGta6OutlinedText(labels[i], textX, ny - fs * 0.50f, UI::FontStyle::BebasCaps, fs, col, UI::Align::Left, alpha);
             } else {
-                std::snprintf(actLabel, sizeof(actLabel), "HOLD REFUEL  $%d", estCost);
+                gfx.DrawCircle(sx, ny, rDot + 2.0f * S, UI::RGBA(12, 14, 18, static_cast<uint8_t>(235 * alpha)), 18);
+                gfx.DrawCircle(sx, ny, rDot, UI::RGBA(146, 152, 162, static_cast<uint8_t>(235 * alpha)), 18);
+                float fs = 21.0f * S;
+                DrawGta6OutlinedText(labels[i], textX, ny - fs * 0.50f, UI::FontStyle::BebasCaps, fs,
+                    UI::RGBA(198, 204, 214, 255), UI::Align::Left, alpha * 0.92f);
+            }
+        }
+    }
+
+    // =========================================================================
+    // v11: CONTEXTUAL REFUEL PROMPT, OUT-OF-FUEL WARNING, & VEHICLE SWAP TOAST
+    // =========================================================================
+    void DrawHealEdgeGlow(float S) {
+        float maxT = healGlowIsTrauma ? 1.25f : 1.15f;
+        float p    = 1.0f - Clamp01(healGlowTimer / maxT); // 0 -> 1
+        float blink = std::sin(p * UI::kPi * 2.0f);
+        blink = blink * blink;
+        float fade  = (1.0f - p * 0.72f);
+        float alpha = Clamp01((0.28f + 0.72f * blink) * fade) * (healGlowIsTrauma ? 0.56f : 0.45f);
+        uint8_t aEdge = static_cast<uint8_t>(255.0f * alpha);
+        D3DCOLOR cEdge = healGlowIsTrauma
+            ? UI::RGBA(88, 248, 178, aEdge)
+            : UI::RGBA(96, 238, 168, aEdge);
+        D3DCOLOR cZero = UI::RGBA(88, 248, 178, 0);
+        float bandH = 92.0f * S;
+        float bandW = 108.0f * S;
+        gfx.DrawGradientRectV(0.0f, 0.0f, gfx.screenW, bandH, cEdge, cZero);
+        gfx.DrawGradientRectV(0.0f, gfx.screenH - bandH, gfx.screenW, bandH, cZero, cEdge);
+        gfx.DrawGradientRectH(0.0f, 0.0f, bandW, gfx.screenH, cEdge, cZero);
+        gfx.DrawGradientRectH(gfx.screenW - bandW, 0.0f, bandW, gfx.screenH, cZero, cEdge);
+    }
+
+    void DrawRefuelAndSwapPrompts(float S) {
+        const float cx = gfx.screenW * 0.5f;
+        // (All toast & vehicle swap alerts now render cleanly in the GTA 6 right-side feed!)
+
+        // 2) Gas Station GTA 6 Borderless 3D Floating SERVICES -> REFILL / REPAIR Prompt (anchored right on your car's fuel tank / pump!)
+        if (cfg.enableFuelSystem && state.inVehicle && nearGasStation && state.speedMs < 5.5f) {
+            float sx = gfx.screenW * 0.58f;
+            float sy = gfx.screenH * 0.50f;
+            float dep = 0.0f;
+            // Anchor right beside the car's rear-quarter / fuel tank area so it's always right next to the pump you pulled up to!
+            float carRad = state.charHeadingDeg * (UI::kPi / 180.0f);
+            float sideX = std::cos(carRad), sideY = std::sin(carRad);
+            GTA4::Vec3 tankAnchor{ state.pos.x + sideX * 1.15f, state.pos.y + sideY * 1.15f, state.pos.z + 0.55f };
+            if (ProjectWorldToScreen(tankAnchor, sx, sy, dep) && dep > 0.4f && dep < 25.0f) {
+                sx = std::max(120.0f * S, std::min(gfx.screenW - 240.0f * S, sx));
+                sy = std::max(140.0f * S, std::min(gfx.screenH - 180.0f * S, sy));
+            } else {
+                sx = gfx.screenW * 0.58f;
+                sy = gfx.screenH * 0.50f;
             }
 
-            float actCy   = divY - 22.0f * S;
-            float keyR    = 13.5f * S;
-            float keyCx   = rx - keyR;
+            if (!gasServicesOpen) {
+                DrawGta6SinglePrompt(sx, sy, S, "E", "SERVICES", 0.0f, true, false, 1.0f);
+            } else {
+                char refillBuf[48]{}, repairBuf[48]{};
+                if (isRefueling) {
+                    std::snprintf(refillBuf, sizeof(refillBuf), "REFILLING %d%%", static_cast<int>(std::round(currentFuelNorm * 100.0f)));
+                } else if (currentFuelNorm >= 0.995f) {
+                    std::snprintf(refillBuf, sizeof(refillBuf), "REFILL (FULL)");
+                } else {
+                    int estFuel = std::max(1, static_cast<int>(std::round((1.0f - currentFuelNorm) * 90.0f)));
+                    std::snprintf(refillBuf, sizeof(refillBuf), "REFILL  $%d", estFuel);
+                }
 
-            // Circular fuel progress ring around the [E] button
-            gfx.DrawCircle(keyCx, actCy, keyR, UI::RGBA(14, 18, 24, 175), 24);
-            gfx.DrawRingArc(keyCx, actCy, keyR - 2.4f * S, keyR, 0.0f, 360.0f,
-                UI::RGBA(255, 255, 255, 55), 32);
-            D3DCOLOR arcCol = isRefueling ? UI::RGBA(72, 242, 182, 255) : UI::RGBA(252, 254, 255, 240);
-            gfx.DrawRingArc(keyCx, actCy, keyR - 2.6f * S, keyR, -90.0f, 360.0f * Clamp01(animFuel), arcCol, 32);
+                float worstHp = std::min(state.engineHealthNorm, state.bodyHealthNorm);
+                if (worstHp >= 0.995f) {
+                    std::snprintf(repairBuf, sizeof(repairBuf), "REPAIR (OK)");
+                } else {
+                    int estRep = std::max(50, static_cast<int>(std::round((1.0f - worstHp) * 180.0f)));
+                    std::snprintf(repairBuf, sizeof(repairBuf), "REPAIR  $%d", estRep);
+                }
 
-            // Solid white inner key badge with dark "E"
-            float innerR = keyR - 3.6f * S;
-            gfx.DrawCircle(keyCx, actCy, innerR,
-                isRefueling ? UI::RGBA(72, 242, 182, 255) : UI::RGBA(250, 252, 255, 250), 20);
-            gfx.DrawText("E", keyCx, actCy - 6.8f * S, UI::FontStyle::BebasCaps, 14.0f * S,
-                UI::RGBA(14, 18, 24, 255), UI::Align::Center, false);
+                const char* items[2] = { refillBuf, repairBuf };
+                float prog = isRefueling ? Clamp01(animFuel) : 0.0f;
+                DrawGta6NodeMenuPrompt(sx, sy, S, "E", items, 2, gasServiceIdx, prog, isRefueling, 1.0f);
+            }
+        } else if (cfg.enableTrunkStash && !state.inVehicle && nearCarTrunk && !npcTargetActive) {
+            // 2b) Personal Car Trunk Weapon Stash — GTA 6 Borderless 3D Prompt right on the trunk!
+            float sx = gfx.screenW * 0.56f, sy = gfx.screenH * 0.54f, dep = 0.0f;
+            if (ProjectWorldToScreen(trunkPromptPos, sx, sy, dep) && dep > 0.3f && dep < 15.0f) {
+                sx = std::max(100.0f * S, std::min(gfx.screenW - 240.0f * S, sx));
+                sy = std::max(120.0f * S, std::min(gfx.screenH - 160.0f * S, sy));
+            }
+            if (!lastVehTrunkOpen) {
+                DrawGta6SinglePrompt(sx, sy, S, "E", "OPEN TRUNK", 0.0f, true, false, 1.0f);
+            } else {
+                char longBuf[56]{}, sideBuf[56]{};
+                if (trunkLongArmId == 0) {
+                    if (IsLongArmWeapon(state.weaponId)) std::snprintf(longBuf, sizeof(longBuf), "STASH %s", ShortWeaponName(state.weaponId));
+                    else                                 std::snprintf(longBuf, sizeof(longBuf), "LONG ARM (EMPTY)");
+                } else {
+                    if (IsLongArmWeapon(state.weaponId) && state.weaponId != trunkLongArmId)
+                        std::snprintf(longBuf, sizeof(longBuf), "SWAP %s", ShortWeaponName(trunkLongArmId));
+                    else
+                        std::snprintf(longBuf, sizeof(longBuf), "TAKE %s", ShortWeaponName(trunkLongArmId));
+                }
+                if (trunkSidearmId == 0) {
+                    if (IsSidearmWeapon(state.weaponId)) std::snprintf(sideBuf, sizeof(sideBuf), "STASH %s", ShortWeaponName(state.weaponId));
+                    else                                 std::snprintf(sideBuf, sizeof(sideBuf), "SIDEARM (EMPTY)");
+                } else {
+                    if (IsSidearmWeapon(state.weaponId) && state.weaponId != trunkSidearmId)
+                        std::snprintf(sideBuf, sizeof(sideBuf), "SWAP %s", ShortWeaponName(trunkSidearmId));
+                    else
+                        std::snprintf(sideBuf, sizeof(sideBuf), "TAKE %s", ShortWeaponName(trunkSidearmId));
+                }
+                const char* items[3] = { longBuf, sideBuf, "CLOSE TRUNK" };
+                DrawGta6NodeMenuPrompt(sx, sy, S, "E", items, 3, trunkMenuIdx, 0.0f, false, 1.0f);
+            }
+        }
 
-            // Bold ALL CAPS action text to the left of [E]
-            gfx.DrawText(actLabel, keyCx - keyR - 11.0f * S, actCy - 23.0f * S * 0.50f,
-                UI::FontStyle::BebasCaps, 23.0f * S,
-                isRefueling ? UI::RGBA(112, 248, 198, 255) : UI::RGBA(252, 254, 255, 255),
-                UI::Align::Right, true);
-        } else if (cfg.enableFuelSystem && state.inVehicle && fuelOutStalled) {
+        // 2c) LCPD Live Witness Floating 3D Alert (Eye + Countdown Ring + Intimidate Prompt!)
+        if (cfg.enableWitnessSystem && witnessActive) {
+            GTA4::Vec3 headPos{ witnessPos.x, witnessPos.y, witnessPos.z + 1.15f };
+            float wx = 0.0f, wy = 0.0f, wdep = 0.0f;
+            if (ProjectWorldToScreen(headPos, wx, wy, wdep) && wdep > 0.3f && wdep < 45.0f) {
+                wx = std::max(70.0f * S, std::min(gfx.screenW - 190.0f * S, wx));
+                wy = std::max(90.0f * S, std::min(gfx.screenH - 120.0f * S, wy));
+                float r = 15.0f * S;
+                float frac = Clamp01(witnessTimer / std::max(0.1f, witnessMaxTime));
+                gfx.DrawCircle(wx, wy, r + 2.0f * S, UI::RGBA(12, 14, 18, 240), 24);
+                gfx.DrawCircle(wx, wy, r, UI::RGBA(236, 72, 86, 240), 24);
+                gfx.DrawRingArc(wx, wy, r + 0.5f * S, r + 3.2f * S, -90.0f, 360.0f * frac, UI::RGBA(255, 214, 82, 255), 32);
+                gfx.DrawEyeIcon(wx, wy, r * 1.15f, UI::RGBA(14, 16, 20, 255));
+                float wd = std::hypot(witnessPos.x - state.pos.x, witnessPos.y - state.pos.y);
+                char wBuf[48]{};
+                if (wd <= 6.5f && !state.inVehicle) {
+                    std::snprintf(wBuf, sizeof(wBuf), "[E] STOP WITNESS  %.1fS", std::max(0.0f, witnessTimer));
+                } else {
+                    std::snprintf(wBuf, sizeof(wBuf), "WITNESS  %.1fS", std::max(0.0f, witnessTimer));
+                }
+                DrawGta6OutlinedText(wBuf, wx + r + 10.0f * S, wy - 11.0f * S, UI::FontStyle::BebasCaps, 22.0f * S,
+                    UI::RGBA(255, 198, 92, 255), UI::Align::Left, 1.0f);
+            }
+        }
+
+        // 2d) Phase 2: Store & Diner Hold-Up Robbery Borderless 3D Prompt!
+        if (cfg.enableStoreRobbery && activeStoreIdx >= 0 && !state.inVehicle) {
+            float sx = gfx.screenW * 0.56f, sy = gfx.screenH * 0.44f, dep = 0.0f;
+            if (ProjectWorldToScreen(activeStorePos, sx, sy, dep) && dep > 0.3f && dep < 18.0f) {
+                sx = std::max(100.0f * S, std::min(gfx.screenW - 260.0f * S, sx));
+                sy = std::max(110.0f * S, std::min(gfx.screenH - 160.0f * S, sy));
+            }
+            if (storeRobAiming) {
+                char pBuf[48]{};
+                std::snprintf(pBuf, sizeof(pBuf), "ROBBING REGISTER  %d%%", static_cast<int>(std::round(storeRobProgress * 100.0f)));
+                DrawGta6SinglePrompt(sx, sy, S, "$", pBuf, storeRobProgress, false, true, 1.0f);
+            } else {
+                DrawGta6SinglePrompt(sx, sy, S, "RMB", "HOLD UP REGISTER", 0.0f, false, false, 0.90f);
+            }
+        }
+
+        if (cfg.enableFuelSystem && state.inVehicle && fuelOutStalled) {
             float pulse = 0.55f + 0.45f * std::sin(elapsedSec * 8.0f);
             const char* msg = "OUT OF FUEL — ENGINE STALLED";
             float fs = 16.0f * S;
@@ -6177,55 +7762,138 @@ private:
     }
 
     // =========================================================================
-    // v11: GTA 6 CASH NOTIFICATION ("+ $200" + DARK CIRCLE GREEN WALLET ICON!)
-    //      Matches Image 1: clean white text + dark circular wallet badge on right
+    // v12: UNIFIED GTA 6 RIGHT-SIDE NOTIFICATION FEED
+    //      Plain outlined text ("+ Pistol Ammo", "+ Registered Niko's Ganado",
+    //      "Stopped Witness", "Out of Fuel", "Used Zombix | + 50% Health" + icon,
+    //      "Used Trauma Kit | 100% Health" + icon, and "+ $80" + wallet icon!)
     // =========================================================================
     void DrawCashNotifications(float S) {
-        const float rightX   = gfx.screenW - 36.0f * S;
-        const float circleR  = 15.5f * S;
-        const float textFs   = 21.5f * S;
-        const float rowStep  = 38.0f * S;
-        // Positioned below the top-right weapon/wanted cluster, just slightly above vertical center!
-        const float baseY    = gfx.screenH * 0.42f;
+        const float rightX   = gfx.screenW - 34.0f * S;
+        const float circleR  = 13.0f * S;
+        const float textFs   = 16.5f * S;
+        const float rowStep  = 30.0f * S;
+        const float baseY    = gfx.screenH * 0.40f;
 
         for (size_t i = 0; i < cashDeltas.size(); ++i) {
             const auto& cd = cashDeltas[i];
-            float progress = 1.0f - Clamp01(cd.timer / cd.duration); // 0 -> 1
-            float a = (progress < 0.12f) ? (progress / 0.12f) : Clamp01((1.0f - progress) / 0.30f);
+            float progress = 1.0f - Clamp01(cd.timer / std::max(0.1f, cd.duration));
+            float a = (progress < 0.12f) ? (progress / 0.12f) : Clamp01((1.0f - progress) / 0.28f);
             if (a <= 0.01f) continue;
 
-            // Format with space: "+ $200" or "- $50"
-            int32_t absAmt = (cd.delta < 0) ? -cd.delta : cd.delta;
-            std::string amtStr = FormatCash(absAmt); // "$200"
-            std::string label  = (cd.delta >= 0) ? ("+ " + amtStr) : ("- " + amtStr);
+            float slideOffset = (1.0f - std::min(1.0f, progress / 0.14f)) * 10.0f * S;
+            float cy = baseY + static_cast<float>(i) * rowStep - progress * 8.0f * S;
 
-            float slideOffset = (1.0f - std::min(1.0f, progress / 0.14f)) * 12.0f * S;
-            float cy = baseY + static_cast<float>(i) * rowStep - progress * 10.0f * S;
-            float iconCx = rightX - circleR + slideOffset;
-            float textRightX = iconCx - circleR - 11.0f * S;
+            if (cd.icon == FeedIconKind::Wallet) {
+                int32_t absAmt = (cd.delta < 0) ? -cd.delta : cd.delta;
+                std::string amtStr = FormatCash(absAmt);
+                std::string label  = (cd.delta >= 0) ? ("+ " + amtStr) : ("- " + amtStr);
 
-            // Crisp Coolvetica Bold white text (soft coral tint for losses) with subtle shadow, NO box!
-            D3DCOLOR txtCol = (cd.delta >= 0)
-                ? UI::RGBA(248, 250, 255, static_cast<uint8_t>(255 * a))
-                : UI::RGBA(255, 198, 204, static_cast<uint8_t>(255 * a));
-            gfx.DrawText(label, textRightX, cy - textFs * 0.54f, UI::FontStyle::CoolveticaBold, textFs,
-                txtCol, UI::Align::Right, true);
+                float iconCx     = rightX - circleR + slideOffset;
+                float textRightX = iconCx - circleR - 9.0f * S;
+                D3DCOLOR txtCol  = (cd.delta >= 0)
+                    ? UI::RGBA(248, 250, 255, 255)
+                    : UI::RGBA(255, 198, 204, 255);
+                DrawGta6OutlinedText(label.c_str(), textRightX, cy - textFs * 0.54f,
+                    UI::FontStyle::CoolveticaBold, textFs, txtCol, UI::Align::Right, a);
 
-            // Dark translucent circular badge + crisp green (or coral) wallet icon!
-            D3DCOLOR badgeBg = UI::RGBA(36, 40, 46, static_cast<uint8_t>(224 * a));
-            D3DCOLOR walletC = (cd.delta >= 0)
-                ? UI::RGBA(116, 232, 134, static_cast<uint8_t>(255 * a))
-                : UI::RGBA(255, 106, 120, static_cast<uint8_t>(255 * a));
-            gfx.DrawCircle(iconCx, cy, circleR, badgeBg, 24);
-            gfx.DrawWalletIcon(iconCx, cy, circleR * 1.15f, walletC, badgeBg);
+                D3DCOLOR badgeBg = UI::RGBA(36, 40, 46, static_cast<uint8_t>(224 * a));
+                D3DCOLOR walletC = (cd.delta >= 0)
+                    ? UI::RGBA(116, 232, 134, static_cast<uint8_t>(255 * a))
+                    : UI::RGBA(255, 106, 120, static_cast<uint8_t>(255 * a));
+                gfx.DrawCircle(iconCx, cy, circleR, badgeBg, 24);
+                gfx.DrawWalletIcon(iconCx, cy, circleR * 1.15f, walletC, badgeBg);
+            } else if (cd.icon == FeedIconKind::Zombix || cd.icon == FeedIconKind::TraumaKit || cd.icon == FeedIconKind::Car) {
+                float iconCx     = rightX - circleR + slideOffset;
+                float textRightX = iconCx - circleR - 9.0f * S;
+                DrawGta6OutlinedText(cd.text.c_str(), textRightX, cy - textFs * 0.54f,
+                    UI::FontStyle::CoolveticaBold, textFs, UI::RGBA(248, 250, 255, 255), UI::Align::Right, a);
+
+                D3DCOLOR badgeBg = UI::RGBA(36, 40, 46, static_cast<uint8_t>(224 * a));
+                gfx.DrawCircle(iconCx, cy, circleR, badgeBg, 24);
+                if (cd.icon == FeedIconKind::Zombix) {
+                    gfx.DrawPillBottleIcon(iconCx, cy + 1.0f * S, circleR * 1.65f, a);
+                } else if (cd.icon == FeedIconKind::TraumaKit) {
+                    gfx.DrawTraumaInjectorIcon(iconCx, cy, circleR * 1.75f, a);
+                } else {
+                    gfx.DrawCarBodyIcon(iconCx, cy, circleR * 1.30f, UI::RGBA(88, 224, 255, static_cast<uint8_t>(250 * a)));
+                }
+            } else {
+                float textRightX = rightX + slideOffset;
+                D3DCOLOR txtCol  = UI::RGBA(248, 250, 255, 255);
+                if (((cd.color >> 16) & 0xFF) > 235 && ((cd.color >> 8) & 0xFF) < 130) {
+                    txtCol = UI::RGBA(255, 198, 204, 255);
+                }
+                DrawGta6OutlinedText(cd.text.c_str(), textRightX, cy - textFs * 0.54f,
+                    UI::FontStyle::CoolveticaBold, textFs, txtCol, UI::Align::Right, a);
+            }
         }
     }
 
     // =========================================================================
-    // v11: GTA 6 BOTTOM-RIGHT RMB NPC INTERACTION PROMPT (Matches Image 2!)
-    //      Actions + white keycaps above thin white divider; Target + circular RMB below
+    // GTA 6 BOTTOM-RIGHT RMB NPC INTERACTION PROMPT (Restored original clean bottom-right layout + [E] TALK voice!)
     // =========================================================================
     void DrawNpcInteractionPrompt(float S) {
+        float a = npcPromptAlpha;
+        if (a <= 0.01f) return;
+
+        const float rightX  = gfx.screenW - 36.0f * S;
+        const float bottomY = gfx.screenH - 34.0f * S;
+        const float slideX  = (1.0f - a) * 14.0f * S;
+        const float rx      = rightX + slideX;
+
+        const float targetFs = 25.0f * S;
+        const float actFs    = 23.0f * S;
+        const float ringR    = 15.5f * S;
+        const float rowGap   = 32.0f * S;
+
+        const char* targetLabel = npcTargetIsCop ? "OFFICER" : "PEDESTRIAN";
+        float botCy   = bottomY - ringR;
+        float ringCx  = rx - ringR;
+
+        gfx.DrawCircle(ringCx, botCy, ringR, UI::RGBA(14, 18, 24, static_cast<uint8_t>(145 * a)), 24);
+        gfx.DrawRingArc(ringCx, botCy, ringR - 2.4f * S, ringR, 0.0f, 360.0f,
+            UI::RGBA(252, 254, 255, static_cast<uint8_t>(248 * a)), 28);
+        gfx.DrawText("RMB", ringCx, botCy - 6.0f * S, UI::FontStyle::BebasCaps, 12.0f * S,
+            UI::RGBA(252, 254, 255, static_cast<uint8_t>(245 * a)), UI::Align::Center, false);
+
+        gfx.DrawText(targetLabel, ringCx - ringR - 11.0f * S, botCy - targetFs * 0.50f,
+            UI::FontStyle::BebasCaps, targetFs, UI::RGBA(252, 254, 255, static_cast<uint8_t>(255 * a)),
+            UI::Align::Right, true);
+
+        float divY = botCy - ringR - 10.0f * S;
+        float divW = 178.0f * S;
+        gfx.DrawRect(rx - divW, divY, divW, std::max(1.2f, 1.5f * S),
+            UI::RGBA(252, 254, 255, static_cast<uint8_t>(205 * a)));
+
+        struct NpcAction { const char* label; const char* key; };
+        NpcAction actions[4]{};
+        int actCount = 0;
+        if (IsMeleeWeapon(state.weaponId)) {
+            actions[actCount++] = { "PUNCH",     "LMB" };
+            actions[actCount++] = { "KICK",      "Q" };
+            actions[actCount++] = { "HEAVY HIT", "R" };
+            actions[actCount++] = { "BLOCK",     "SPC" };
+        } else {
+            actions[actCount++] = { "FIRE WEAPON", "LMB" };
+            actions[actCount++] = { "RELOAD",      "R" };
+        }
+
+        for (int i = 0; i < actCount; ++i) {
+            float ay = divY - 20.0f * S - static_cast<float>(i) * rowGap;
+            float kw = std::max(26.0f * S, gfx.MeasureTextWidth(actions[i].key, UI::FontStyle::BebasCaps, 13.0f * S) + 12.0f * S);
+            float kh = 21.0f * S;
+            gfx.DrawRoundedRect(rx - kw, ay - kh * 0.5f, kw, kh, 4.0f * S,
+                UI::RGBA(250, 252, 255, static_cast<uint8_t>(244 * a)), 6);
+            gfx.DrawText(actions[i].key, rx - kw * 0.5f, ay - 6.5f * S, UI::FontStyle::BebasCaps, 13.0f * S,
+                UI::RGBA(14, 18, 24, static_cast<uint8_t>(255 * a)), UI::Align::Center, false);
+            gfx.DrawText(actions[i].label, rx - kw - 11.0f * S, ay - actFs * 0.50f, UI::FontStyle::BebasCaps, actFs,
+                UI::RGBA(252, 254, 255, static_cast<uint8_t>(255 * a)), UI::Align::Right, true);
+        }
+    }
+
+    void DrawNpcInteractionPromptLegacyUnused(float S) {
+        (void)S;
+        return;
         float a = npcPromptAlpha;
         if (a <= 0.01f) return;
 
@@ -6306,6 +7974,14 @@ private:
     void DrawWeaponWheelBackdrop(float S) {
         (void)S;
         gfx.DrawBackdropBlur(wheelAlpha);
+        // Cinematic 4-edge dark vignette when Weapon Wheel is open!
+        const float sw = gfx.screenW, sh = gfx.screenH;
+        uint8_t vaH = static_cast<uint8_t>(165 * wheelAlpha);
+        uint8_t vaV = static_cast<uint8_t>(145 * wheelAlpha);
+        gfx.DrawGradientRectV(0, 0, sw, sh * 0.28f, UI::RGBA(0, 0, 0, vaV), UI::RGBA(0, 0, 0, 0));
+        gfx.DrawGradientRectV(0, sh * 0.72f, sw, sh * 0.28f, UI::RGBA(0, 0, 0, 0), UI::RGBA(0, 0, 0, vaV));
+        gfx.DrawGradientRectH(0, 0, sw * 0.24f, sh, UI::RGBA(0, 0, 0, vaH), UI::RGBA(0, 0, 0, 0));
+        gfx.DrawGradientRectH(sw * 0.76f, 0, sw * 0.24f, sh, UI::RGBA(0, 0, 0, 0), UI::RGBA(0, 0, 0, vaH));
     }
 
     // =========================================================================
@@ -6314,6 +7990,291 @@ private:
     //            Crisp Off-White (#EFF2F6), GTA IV Warm Amber-Gold (#E4B242)
     //   Controls: Q/E = Switch WEAPONS/ITEMS | Scroll = Cycle Same-Slot Weapons
     // =========================================================================
+    struct WeaponStatEntry {
+        const char* subtitle;
+        float damage;
+        float accuracy;
+        float handling;
+        float range;
+    };
+
+    static WeaponStatEntry GetWeaponStats(uint32_t wid) {
+        switch (wid) {
+            case 7:  return { "SEMI-AUTO PISTOL",  4.2f, 5.4f, 8.4f, 4.4f }; // Glock 17
+            case 9:  return { "HEAVY PISTOL",      7.6f, 6.2f, 7.0f, 5.4f }; // Desert Eagle
+            case 24: return { "MACHINE PISTOL",    4.6f, 4.8f, 7.8f, 4.6f }; // Automatic 9mm
+            case 27: return { "HEAVY PISTOL",      8.2f, 6.8f, 6.6f, 5.8f }; // .44 Automag
+            case 10: return { "PUMP SHOTGUN",      8.0f, 3.8f, 6.2f, 3.4f }; // Pump Shotgun
+            case 11: return { "TACTICAL SHOTGUN",  7.6f, 4.4f, 6.6f, 4.0f }; // Combat Shotgun
+            case 22: return { "SAWN-OFF SHOTGUN",  8.8f, 3.0f, 7.6f, 2.6f }; // Sawn-Off
+            case 23: return { "AUTO SHOTGUN",      8.6f, 4.0f, 6.0f, 3.8f }; // Assault Shotgun
+            case 28: return { "COMBAT SHOTGUN",    9.2f, 3.6f, 5.6f, 3.6f }; // AA-12 / Sweeper
+            case 12: return { "SUBMACHINE GUN",    4.4f, 5.0f, 8.2f, 4.8f }; // Micro Uzi
+            case 13: return { "TACTICAL SMG",      5.2f, 6.4f, 7.8f, 5.8f }; // MP5
+            case 29: return { "SUBMACHINE GUN",    5.6f, 6.2f, 7.8f, 5.6f }; // Gold SMG
+            case 30: return { "PDW SUBMACHINE",    5.8f, 6.8f, 8.0f, 6.0f }; // P90
+            case 14: return { "ASSAULT RIFLE",     7.2f, 6.6f, 6.4f, 7.6f }; // AK-47
+            case 15: return { "MILITARY CARBINE",  7.6f, 7.8f, 7.0f, 8.2f }; // M4 Carbine
+            case 31: return { "LIGHT MACHINE GUN", 8.0f, 6.2f, 4.6f, 8.0f }; // M249
+            case 16: return { "BOLT SNIPER",       9.0f, 9.2f, 5.0f, 9.6f }; // Sniper Rifle
+            case 17: return { "MILITARY SNIPER",   9.4f, 9.6f, 5.4f, 9.8f }; // PSG-1 / Combat Sniper
+            case 32: return { "HEAVY SNIPER",      9.8f, 9.8f, 4.8f, 9.9f }; // DSR-1
+            case 18: return { "ROCKET LAUNCHER",  10.0f, 5.2f, 3.2f, 8.8f }; // RPG
+            case 21: return { "GRENADE LAUNCHER",  9.2f, 5.8f, 4.4f, 7.0f }; // Grenade Launcher
+            case 4:  return { "FRAG EXPLOSIVE",    9.0f, 5.0f, 8.0f, 4.5f }; // Grenade
+            case 5:  return { "INCENDIARY",        7.2f, 4.6f, 8.0f, 4.2f }; // Molotov
+            case 25: return { "PIPE EXPLOSIVE",    9.2f, 5.0f, 7.8f, 4.5f }; // Pipe Bomb
+            case 33: return { "REMOTE EXPLOSIVE",  9.5f, 6.0f, 8.2f, 4.0f }; // Sticky Bomb
+            default: return { "FIREARM",           5.0f, 5.0f, 6.0f, 5.0f };
+        }
+    }
+
+    // GTA 6 Bottom-Left Health Items Dock (Zombix Pill Bottle [Z] + Trauma Kit Injector [X]!)
+    void DrawWeaponWheelHealthDock(float S, float a) {
+        const float cardW = 74.0f * S;
+        const float cardH = 86.0f * S;
+        const float footH = 22.0f * S;
+        const float gap   = 10.0f * S;
+        const float x0    = 28.0f * S;
+        const float y0    = gfx.screenH - cardH - 54.0f * S;
+
+        // Card 1: ZOMBIX (Red Pill Bottle) — [Z]
+        {
+            gfx.DrawRect(x0, y0, cardW, cardH - footH, UI::RGBA(36, 40, 44, static_cast<uint8_t>(210 * a)));
+            gfx.DrawRect(x0, y0 + cardH - footH, cardW, footH, UI::RGBA(24, 30, 40, static_cast<uint8_t>(235 * a)));
+            gfx.DrawPillBottleIcon(x0 + cardW * 0.5f, y0 + (cardH - footH) * 0.52f, 50.0f * S, a);
+
+            // Footer: "$40" + soft pink heart badge
+            float fy = y0 + cardH - footH * 0.5f;
+            gfx.DrawText("$40", x0 + cardW * 0.38f, fy - 7.5f * S, UI::FontStyle::CoolveticaBold, 13.5f * S,
+                UI::RGBA(244, 246, 250, static_cast<uint8_t>(245 * a)), UI::Align::Center, false);
+            float hr = 7.0f * S;
+            float hx = x0 + cardW * 0.74f;
+            gfx.DrawCircle(hx, fy, hr, UI::RGBA(232, 168, 198, static_cast<uint8_t>(235 * a)), 16);
+            gfx.DrawHeartIcon(hx, fy, hr * 1.15f, UI::RGBA(24, 28, 34, static_cast<uint8_t>(245 * a)));
+
+            // Circular [Z] key badge below card
+            float ky = y0 + cardH + 18.0f * S;
+            float kr = 11.5f * S;
+            gfx.DrawCircle(x0 + cardW * 0.5f, ky, kr + 1.4f * S, UI::RGBA(12, 14, 18, static_cast<uint8_t>(220 * a)), 20);
+            gfx.DrawCircle(x0 + cardW * 0.5f, ky, kr, UI::RGBA(232, 236, 242, static_cast<uint8_t>(235 * a)), 20);
+            gfx.DrawText("Z", x0 + cardW * 0.5f, ky - 7.0f * S, UI::FontStyle::BebasCaps, 14.0f * S,
+                UI::RGBA(14, 16, 20, static_cast<uint8_t>(255 * a)), UI::Align::Center, false);
+        }
+
+        // Card 2: TRAUMA KIT (Auto-Injector) — [X]
+        {
+            float x1 = x0 + cardW + gap;
+            bool onCd = (traumaKitCooldown > 0.5f);
+            gfx.DrawRect(x1, y0, cardW, cardH - footH, UI::RGBA(36, 40, 44, static_cast<uint8_t>((onCd ? 145 : 210) * a)));
+            gfx.DrawRect(x1, y0 + cardH - footH, cardW, footH, UI::RGBA(24, 30, 40, static_cast<uint8_t>(235 * a)));
+            gfx.DrawTraumaInjectorIcon(x1 + cardW * 0.5f, y0 + (cardH - footH) * 0.50f, 52.0f * S, onCd ? (0.50f * a) : a);
+
+            float fy = y0 + cardH - footH * 0.5f;
+            char tBuf[16]{};
+            if (onCd) std::snprintf(tBuf, sizeof(tBuf), "%ds", static_cast<int>(std::ceil(traumaKitCooldown)));
+            else      std::snprintf(tBuf, sizeof(tBuf), "$120");
+            gfx.DrawText(tBuf, x1 + cardW * 0.36f, fy - 7.5f * S, UI::FontStyle::CoolveticaBold, 13.0f * S,
+                onCd ? UI::RGBA(250, 195, 65, static_cast<uint8_t>(235 * a)) : UI::RGBA(244, 246, 250, static_cast<uint8_t>(245 * a)),
+                UI::Align::Center, false);
+            float hr = 7.0f * S;
+            float hx = x1 + cardW * 0.76f;
+            gfx.DrawCircle(hx, fy, hr, UI::RGBA(236, 214, 128, static_cast<uint8_t>((onCd ? 130 : 235) * a)), 16);
+            gfx.DrawHeartIcon(hx, fy, hr * 1.15f, UI::RGBA(24, 28, 34, static_cast<uint8_t>(245 * a)));
+
+            float ky = y0 + cardH + 18.0f * S;
+            float kr = 11.5f * S;
+            gfx.DrawCircle(x1 + cardW * 0.5f, ky, kr + 1.4f * S, UI::RGBA(12, 14, 18, static_cast<uint8_t>(220 * a)), 20);
+            gfx.DrawCircle(x1 + cardW * 0.5f, ky, kr, UI::RGBA(232, 236, 242, static_cast<uint8_t>(235 * a)), 20);
+            gfx.DrawText("X", x1 + cardW * 0.5f, ky - 7.0f * S, UI::FontStyle::BebasCaps, 14.0f * S,
+                UI::RGBA(14, 16, 20, static_cast<uint8_t>(255 * a)), UI::Align::Center, false);
+        }
+    }
+
+    struct VehicleStatEntry {
+        float topSpeed;
+        float acceleration;
+        float handling;
+        float braking;
+    };
+
+    static VehicleStatEntry GetVehicleStats(const std::string& cat, const std::string& name) {
+        if (name == "INFERNUS")   return { 9.8f, 9.6f, 8.6f, 8.8f };
+        if (name == "TURISMO")    return { 9.5f, 9.2f, 9.0f, 8.9f };
+        if (name == "COMET")      return { 9.3f, 9.1f, 8.7f, 8.6f };
+        if (name == "BULLET GT")  return { 9.4f, 9.0f, 8.5f, 8.5f };
+        if (name == "SUPER GT")   return { 9.0f, 8.8f, 8.2f, 8.4f };
+        if (name == "BANSHEE")    return { 9.2f, 9.0f, 8.0f, 8.2f };
+        if (name == "COQUETTE")   return { 9.1f, 8.9f, 8.4f, 8.3f };
+        if (name == "SULTAN RS")  return { 8.9f, 9.4f, 9.1f, 8.8f };
+        if (name == "NRG 900" || name == "BATI 800" || name == "BATI CUSTOM") return { 9.6f, 9.7f, 8.8f, 8.4f };
+
+        if (cat == "SUPER")       return { 9.4f, 9.1f, 8.7f, 8.6f };
+        if (cat == "SPORTS")      return { 8.6f, 8.4f, 8.3f, 8.0f };
+        if (cat == "MOTORCYCLE")  return { 8.2f, 8.6f, 8.0f, 7.6f };
+        if (cat == "MUSCLE")      return { 7.8f, 8.0f, 6.6f, 6.8f };
+        if (cat == "COUPE")       return { 7.4f, 7.2f, 7.6f, 7.4f };
+        if (cat == "EMERGENCY")   return { 7.8f, 7.6f, 7.4f, 7.5f };
+        if (cat == "SEDAN")       return { 6.8f, 6.5f, 7.0f, 7.0f };
+        if (cat == "COMPACT")     return { 6.4f, 6.6f, 7.8f, 7.4f };
+        if (cat == "SUV")         return { 6.2f, 6.0f, 6.2f, 6.4f };
+        if (cat == "PICKUP")      return { 6.0f, 5.8f, 6.0f, 6.2f };
+        if (cat == "TAXI")        return { 6.5f, 6.3f, 6.8f, 6.8f };
+        if (cat == "VAN")         return { 5.4f, 5.0f, 5.5f, 5.6f };
+        if (cat == "COMMERCIAL" || cat == "SERVICE" || cat == "UTILITY") return { 4.6f, 4.2f, 4.4f, 4.8f };
+        if (cat == "HELICOPTER")  return { 8.8f, 7.6f, 8.2f, 7.0f };
+        if (cat == "BOAT")        return { 7.4f, 7.0f, 6.8f, 5.5f };
+        return { 6.6f, 6.4f, 6.8f, 6.8f };
+    }
+
+    void DrawStatsCardPager(float x0, float y0, float boxW, float S, float a, bool showingVeh) {
+        float py = y0 - 15.0f * S;
+        float vr = 10.5f * S;
+        float vx = x0 + boxW - vr;
+        gfx.DrawCircle(vx, py, vr, UI::RGBA(246, 248, 252, static_cast<uint8_t>(245 * a)), 20);
+        gfx.DrawText("V", vx, py - 6.5f * S, UI::FontStyle::BebasCaps, 13.5f * S,
+            UI::RGBA(14, 16, 20, static_cast<uint8_t>(255 * a)), UI::Align::Center, false);
+
+        float dotR = 3.8f * S;
+        D3DCOLOR actDot = UI::RGBA(250, 252, 255, static_cast<uint8_t>(248 * a));
+        D3DCOLOR dimDot = UI::RGBA(150, 158, 170, static_cast<uint8_t>(185 * a));
+        gfx.DrawCircle(vx - vr - 11.0f * S, py, dotR, showingVeh ? actDot : dimDot, 12);
+        gfx.DrawCircle(vx - vr - 22.0f * S, py, dotR, showingVeh ? dimDot : actDot, 12);
+    }
+
+    void DrawWeaponWheelVehicleStatsCard(float S, float a, bool showPager) {
+        const auto& db = GetVehicleDatabase();
+        auto it = db.find(currentVehModel);
+        std::string make = (it != db.end()) ? std::string(it->second.make) : "LIBERTY";
+        std::string name = (it != db.end()) ? std::string(it->second.name) : "VEHICLE";
+        std::string cat  = (it != db.end()) ? std::string(it->second.category) : "SEDAN";
+        bool isPersonal  = (personalVehHandle != 0 && currentVehHandle == personalVehHandle);
+
+        VehicleStatEntry vs = GetVehicleStats(cat, name);
+        const float boxW  = 304.0f * S;
+        const float hdrH  = 54.0f * S;
+        const float accH  = 30.0f * S;
+        const float bodyH = 192.0f * S;
+        const float x0    = gfx.screenW - boxW - 30.0f * S;
+        const float y0    = gfx.screenH - hdrH - accH - bodyH - 46.0f * S;
+        const float padX  = 14.0f * S;
+
+        if (showPager) DrawStatsCardPager(x0, y0, boxW, S, a, true);
+
+        gfx.DrawRect(x0, y0, boxW, hdrH, UI::RGBA(36, 42, 56, static_cast<uint8_t>(236 * a)));
+        gfx.DrawText(make, x0 + padX, y0 + 6.0f * S, UI::FontStyle::BebasCaps, 16.5f * S,
+            UI::RGBA(168, 176, 190, static_cast<uint8_t>(235 * a)), UI::Align::Left, false);
+        std::string dispName = isPersonal ? ("NIKO'S " + name) : name;
+        gfx.DrawText(TruncateWithEllipsis(dispName, 22), x0 + padX, y0 + 25.0f * S, UI::FontStyle::BebasCaps, 22.0f * S,
+            UI::RGBA(250, 252, 255, static_cast<uint8_t>(255 * a)), UI::Align::Left, false);
+
+        float ay = y0 + hdrH;
+        gfx.DrawRect(x0, ay, boxW, accH, UI::RGBA(22, 25, 31, static_cast<uint8_t>(240 * a)));
+        gfx.DrawText("ACCESS", x0 + padX, ay + 6.0f * S, UI::FontStyle::BebasCaps, 16.0f * S,
+            UI::RGBA(218, 224, 232, static_cast<uint8_t>(235 * a)), UI::Align::Left, false);
+        const char* accVal = isPersonal ? "PERSONAL" : cat.c_str();
+        gfx.DrawText(accVal, x0 + boxW - padX - 24.0f * S, ay + 6.0f * S, UI::FontStyle::BebasCaps, 16.5f * S,
+            isPersonal ? UI::RGBA(104, 242, 206, static_cast<uint8_t>(255 * a)) : UI::RGBA(238, 242, 248, static_cast<uint8_t>(240 * a)),
+            UI::Align::Right, false);
+        gfx.DrawCarBodyIcon(x0 + boxW - padX - 9.0f * S, ay + accH * 0.5f, 16.0f * S,
+            isPersonal ? UI::RGBA(104, 242, 206, static_cast<uint8_t>(255 * a)) : UI::RGBA(210, 218, 228, static_cast<uint8_t>(230 * a)));
+
+        float by = ay + accH;
+        gfx.DrawRect(x0, by, boxW, bodyH, UI::RGBA(24, 28, 34, static_cast<uint8_t>(232 * a)));
+        struct StatRow { const char* name; float val; };
+        const StatRow rows[4] = {
+            { "TOP SPEED",    vs.topSpeed },
+            { "ACCELERATION", vs.acceleration },
+            { "HANDLING",     vs.handling },
+            { "BRAKING",      vs.braking }
+        };
+        const float barW = boxW - padX * 2.0f;
+        const float barH = 5.5f * S;
+        for (int i = 0; i < 4; ++i) {
+            float ry = by + 11.0f * S + static_cast<float>(i) * 44.0f * S;
+            gfx.DrawText(rows[i].name, x0 + padX, ry, UI::FontStyle::BebasCaps, 17.0f * S,
+                UI::RGBA(236, 240, 246, static_cast<uint8_t>(240 * a)), UI::Align::Left, false);
+            char vBuf[16]{};
+            std::snprintf(vBuf, sizeof(vBuf), "%.1f", rows[i].val);
+            gfx.DrawText(vBuf, x0 + boxW - padX, ry, UI::FontStyle::BebasCaps, 17.5f * S,
+                UI::RGBA(244, 248, 252, static_cast<uint8_t>(245 * a)), UI::Align::Right, false);
+            float barY  = ry + 22.0f * S;
+            float fillW = barW * Clamp01(rows[i].val / 10.0f);
+            gfx.DrawRect(x0 + padX, barY, barW, barH, UI::RGBA(108, 114, 124, static_cast<uint8_t>(165 * a)));
+            gfx.DrawRect(x0 + padX, barY, fillW, barH, UI::RGBA(244, 247, 252, static_cast<uint8_t>(248 * a)));
+            float tickX = x0 + padX + fillW;
+            gfx.DrawRect(tickX - 1.4f * S, barY - 3.5f * S, 2.8f * S, barH + 7.0f * S, UI::RGBA(14, 18, 24, static_cast<uint8_t>(235 * a)));
+            gfx.DrawRect(tickX - 0.8f * S, barY - 2.5f * S, 1.6f * S, barH + 5.0f * S, UI::RGBA(248, 250, 255, static_cast<uint8_t>(255 * a)));
+        }
+    }
+
+    // GTA 6 Bottom-Right Weapon Stats Card (Hidden for Melee / Unarmed / Empty; toggles with Vehicle Stats via [V] in cars!)
+    void DrawWeaponWheelStatsCard(float S, float a, uint32_t wid) {
+        bool hasWepStats = (wid != 0 && wid != 46 && !IsMeleeWeapon(wid));
+        if (state.inVehicle && (wheelShowVehStats || !hasWepStats)) {
+            DrawWeaponWheelVehicleStatsCard(S, a, hasWepStats);
+            return;
+        }
+        if (!hasWepStats) return;
+
+        const WeaponStatEntry st = GetWeaponStats(wid);
+        const float boxW = 304.0f * S;
+        const float hdrH = 54.0f * S;
+        const float bodyH = 196.0f * S;
+        const float x0 = gfx.screenW - boxW - 30.0f * S;
+        const float y0 = gfx.screenH - hdrH - bodyH - 46.0f * S;
+        const float padX = 14.0f * S;
+
+        if (state.inVehicle) DrawStatsCardPager(x0, y0, boxW, S, a, false);
+
+        // Theme-accented weapon name header band
+        const auto& wth = GetGtaTheme(cfg.wheelThemePreset);
+        gfx.DrawRect(x0, y0, boxW, hdrH, UI::RGBA(36, 48, 66, static_cast<uint8_t>(236 * a)));
+        gfx.DrawText(GetWeaponName(wid), x0 + padX, y0 + 6.0f * S, UI::FontStyle::BebasCaps, 22.0f * S,
+            UI::WithAlpha(wth.accent, a), UI::Align::Left, false);
+        gfx.DrawText(st.subtitle, x0 + padX, y0 + 29.0f * S, UI::FontStyle::BebasCaps, 17.0f * S,
+            UI::RGBA(238, 242, 248, static_cast<uint8_t>(240 * a)), UI::Align::Left, false);
+
+        // Dark charcoal stats body
+        float by = y0 + hdrH;
+        gfx.DrawRect(x0, by, boxW, bodyH, UI::RGBA(24, 28, 34, static_cast<uint8_t>(232 * a)));
+
+        struct StatRow { const char* name; float val; };
+        const StatRow rows[4] = {
+            { "DAMAGE",   st.damage },
+            { "ACCURACY", st.accuracy },
+            { "HANDLING", st.handling },
+            { "RANGE",    st.range }
+        };
+
+        const float barW = boxW - padX * 2.0f;
+        const float barH = 5.5f * S;
+        for (int i = 0; i < 4; ++i) {
+            float ry = by + 12.0f * S + static_cast<float>(i) * 45.0f * S;
+            gfx.DrawText(rows[i].name, x0 + padX, ry, UI::FontStyle::BebasCaps, 17.5f * S,
+                UI::RGBA(236, 240, 246, static_cast<uint8_t>(240 * a)), UI::Align::Left, false);
+
+            char vBuf[16]{};
+            std::snprintf(vBuf, sizeof(vBuf), "%.1f", rows[i].val);
+            gfx.DrawText(vBuf, x0 + boxW - padX, ry, UI::FontStyle::BebasCaps, 18.0f * S,
+                UI::RGBA(244, 248, 252, static_cast<uint8_t>(245 * a)), UI::Align::Right, false);
+
+            float barY = ry + 23.0f * S;
+            float frac = Clamp01(rows[i].val / 10.0f);
+            float fillW = barW * frac;
+            // Muted track
+            gfx.DrawRect(x0 + padX, barY, barW, barH, UI::RGBA(108, 114, 124, static_cast<uint8_t>(165 * a)));
+            // Crisp white fill
+            gfx.DrawRect(x0 + padX, barY, fillW, barH, UI::RGBA(244, 247, 252, static_cast<uint8_t>(248 * a)));
+            // Vertical tick notch at the end of the filled bar (exact match to screenshot!)
+            float tickX = x0 + padX + fillW;
+            gfx.DrawRect(tickX - 1.4f * S, barY - 3.5f * S, 2.8f * S, barH + 7.0f * S,
+                UI::RGBA(14, 18, 24, static_cast<uint8_t>(235 * a)));
+            gfx.DrawRect(tickX - 0.8f * S, barY - 2.5f * S, 1.6f * S, barH + 5.0f * S,
+                UI::RGBA(248, 250, 255, static_cast<uint8_t>(255 * a)));
+        }
+    }
+
     void DrawWeaponWheelForeground(float S) {
         const float a  = wheelAlpha;
         const float cx = gfx.screenW * 0.5f;
@@ -6328,8 +8289,7 @@ private:
         const D3DCOLOR kEmptyBg = UI::WithAlpha(wth.panel,      0.52f * a);
         const D3DCOLOR kHovBg   = UI::WithAlpha(wth.panelHover, a);
 
-        // Soft borderless center hub disc (pure tonal depth, zero outline!)
-        gfx.DrawCircle(cx, cy, 112.0f * S, UI::RGBA(14, 17, 22, static_cast<uint8_t>(188 * a)), 48);
+        // Clean floating center hub (NO center circle disc — exact GTA 6 reference!)
 
         // Top Borderless GTA IV Tab Switcher: [Q]  WEAPONS  |  ITEMS  [E]
         const float hdrY = cy - ringR - 116.0f * S;
@@ -6337,33 +8297,32 @@ private:
         const float pillR = 6.0f * S;
         bool onItems = (wheelTab == 1);
 
-        // Q keycap pill (borderless)
-        float qx = cx - tabW - gap * 0.5f - 36.0f * S;
-        gfx.DrawRoundedRect(qx, hdrY + 5.0f * S, 26.0f * S, 24.0f * S, 4.5f * S,
-            UI::RGBA(28, 32, 40, static_cast<uint8_t>(220 * a)), 8);
-        gfx.DrawText("Q", qx + 13.0f * S, hdrY + 9.0f * S, UI::FontStyle::CoolveticaBold, 13.5f * S,
-            kGold, UI::Align::Center, false);
+        // Q indicator (clean floating text, NO background box!)
+        float qx = cx - tabW - gap * 0.5f - 22.0f * S;
+        gfx.DrawText("Q", qx, hdrY + (tabH - 18.0f * S) * 0.5f, UI::FontStyle::BebasCaps, 18.0f * S,
+            kGold, UI::Align::Center, true);
 
         // WEAPONS tab (borderless)
         float wx0 = cx - tabW - gap * 0.5f;
         gfx.DrawRoundedRect(wx0, hdrY, tabW, tabH, pillR,
             onItems ? kDarkBg : UI::RGBA(238, 241, 246, static_cast<uint8_t>(245 * a)), 8);
-        gfx.DrawText("WEAPONS", wx0 + tabW * 0.5f, hdrY + 6.5f * S, UI::FontStyle::BebasCaps, 21.0f * S,
+        gfx.DrawText("WEAPONS", wx0 + tabW * 0.5f, hdrY + (tabH - 20.0f * S) * 0.5f, UI::FontStyle::BebasCaps, 20.0f * S,
             onItems ? kMuted : UI::RGBA(15, 18, 23, static_cast<uint8_t>(255 * a)), UI::Align::Center, false);
 
         // ITEMS tab (borderless)
         float ix0 = cx + gap * 0.5f;
         gfx.DrawRoundedRect(ix0, hdrY, tabW, tabH, pillR,
             onItems ? UI::RGBA(238, 241, 246, static_cast<uint8_t>(245 * a)) : kDarkBg, 8);
-        gfx.DrawText("ITEMS", ix0 + tabW * 0.5f, hdrY + 6.5f * S, UI::FontStyle::BebasCaps, 21.0f * S,
+        gfx.DrawText("ITEMS", ix0 + tabW * 0.5f, hdrY + (tabH - 20.0f * S) * 0.5f, UI::FontStyle::BebasCaps, 20.0f * S,
             onItems ? UI::RGBA(15, 18, 23, static_cast<uint8_t>(255 * a)) : kMuted, UI::Align::Center, false);
 
-        // E keycap pill (borderless)
-        float ex = ix0 + tabW + 10.0f * S;
-        gfx.DrawRoundedRect(ex, hdrY + 5.0f * S, 26.0f * S, 24.0f * S, 4.5f * S,
-            UI::RGBA(28, 32, 40, static_cast<uint8_t>(220 * a)), 8);
-        gfx.DrawText("E", ex + 13.0f * S, hdrY + 9.0f * S, UI::FontStyle::CoolveticaBold, 13.5f * S,
-            kGold, UI::Align::Center, false);
+        // E indicator (clean floating text, NO background box!)
+        float ex = ix0 + tabW + 22.0f * S;
+        gfx.DrawText("E", ex, hdrY + (tabH - 18.0f * S) * 0.5f, UI::FontStyle::BebasCaps, 18.0f * S,
+            kGold, UI::Align::Center, true);
+
+        // Always draw the GTA 6 bottom-left Health Items Dock (Zombix [Z] & Trauma Kit [X])!
+        DrawWeaponWheelHealthDock(S, a);
 
         const float cardW    = 158.0f * S;
         const float cardH    = 96.0f * S;
@@ -6372,26 +8331,19 @@ private:
 
         if (onItems) {
             struct ItemCard { const char* title; const char* sub; const char* desc; D3DCOLOR accent; };
-            char zombixSub[32]{}, traumaSub[32]{}, callSub[32]{};
-            int zTier = std::min(3, static_cast<int>(zombixTolerance));
-            static const int kZHeal[4] = { 55, 35, 20, 10 };
-            std::snprintf(zombixSub, sizeof(zombixSub), "$40  +%d%% HP", kZHeal[zTier]);
-            if (traumaKitCooldown > 0.5f) std::snprintf(traumaSub, sizeof(traumaSub), "CD %ds", static_cast<int>(std::ceil(traumaKitCooldown)));
-            else                          std::snprintf(traumaSub, sizeof(traumaSub), "$120  FULL HP");
+            char callSub[32]{};
             std::snprintf(callSub, sizeof(callSub), "%s", personalVehModel != 0 ? (personalVehName.empty() ? "SAVED" : personalVehName.c_str()) : "NONE SAVED");
 
-            ItemCard cards[8] = {
-                { "ZOMBIX",       zombixSub,  "Quick Healing (Diminishes if Spammed)", UI::RGBA(112, 212, 146, 255) },
-                { "TRAUMA KIT",   traumaSub,  "Full Health Restore (45s Cooldown)",    wth.accent },
+            ItemCard cards[6] = {
                 { "SAVE CAR",     "OWNERSHIP","Claim Current/Last Car as Yours",       wth.accent },
                 { "CALL CAR",     callSub,    "Deliver Your Personal Car Nearby",      UI::RGBA(120, 206, 238, 255) },
                 { "ENGINE",       lastVehEngineOff ? "OFF" : "ON", "Toggle Vehicle Engine", wth.accent },
                 { "TRUNK",        lastVehTrunkOpen ? "OPEN" : "CLOSED", "Open or Close Car Trunk", UI::RGBA(212, 218, 226, 255) },
-                { "POOL CUE",     "$25  CUT WEP", "Restored Cut Freeroam Melee Weapon (WeaponInfo.xml)", UI::RGBA(118, 232, 192, 255) },
+                { "POOL CUE",     "$25  CUT WEP", "Restored Cut Freeroam Melee Weapon", UI::RGBA(118, 232, 192, 255) },
                 { "PAY FINE",     state.wantedLevel == 1 ? "$100  1-STAR" : "1-STAR ONLY", "Restored Beta LCPD Traffic Citation (Clears 1 Star)", UI::RGBA(110, 188, 252, 255) }
             };
 
-            const int nItems = 8;
+            const int nItems = 6;
             int safeHover = std::max(0, std::min(wheelHoverSlot, nItems - 1));
             for (int i = 0; i < nItems; ++i) {
                 float rad = (-90.0f + i * (360.0f / static_cast<float>(nItems))) * (UI::kPi / 180.0f);
@@ -6414,11 +8366,10 @@ private:
                 D3DCOLOR ic = hovered ? kGold : UI::WithAlpha(cards[i].accent, 0.90f * a);
                 float icy = y0 + 29.0f * S;
                 float isz = (hovered ? 24.0f : 21.0f) * S;
-                if (i == 0 || i == 1)      gfx.DrawHeartIcon(sx, icy, isz, ic);
-                else if (i == 2 || i == 3) gfx.DrawCarBodyIcon(sx, icy, isz * 1.1f, ic);
-                else if (i == 4)           gfx.DrawEngineIcon(sx, icy, isz, ic);
-                else if (i == 5)           gfx.DrawPinIcon(sx, icy, isz, ic);
-                else if (i == 6)           gfx.DrawFlagIcon(sx, icy, isz, ic);
+                if (i == 0 || i == 1)      gfx.DrawCarBodyIcon(sx, icy, isz * 1.1f, ic);
+                else if (i == 2)           gfx.DrawEngineIcon(sx, icy, isz, ic);
+                else if (i == 3)           gfx.DrawPinIcon(sx, icy, isz, ic);
+                else if (i == 4)           gfx.DrawFlagIcon(sx, icy, isz, ic);
                 else                       gfx.DrawShieldIcon(sx, icy, isz, ic);
 
                 gfx.DrawText(cards[i].title, sx, y0 + 49.0f * S, UI::FontStyle::BebasCaps, 19.5f * S,
@@ -6432,6 +8383,7 @@ private:
                 kGold, UI::Align::Center, true);
             gfx.DrawText(sel.desc, cx, cy + 12.0f * S, UI::FontStyle::Coolvetica, 13.5f * S,
                 kMuted, UI::Align::Center, true);
+            if (state.inVehicle) DrawWeaponWheelVehicleStatsCard(S, a, false);
             return;
         }
 
@@ -6455,11 +8407,21 @@ private:
             }
             bool showAmmo = hasWep && !IsMeleeWeapon(wep.id);
 
-            // Pure borderless layered themed matte cards (NO bottom bar!)
+            // Borderless themed matte card + GTA 6 arched spotlight glow sitting right above the ammo strip!
             if (hovered) {
                 gfx.DrawRoundedRect(x0, y0, cw, ch, boxR, kHovBg, 10);
-                gfx.DrawRoundedGradientRectV(x0, y0, cw, 34.0f * S, boxR, boxR, 0.0f, 0.0f,
-                    UI::WithAlpha(wth.accent, 0.30f * a), UI::WithAlpha(wth.accent, 0.0f), 10);
+                // Arched radial spotlight glow inside card right above the ammo strip (exact match to reference!)
+                float glowBaseY = showAmmo ? (y0 + ch - ammoBarH) : (y0 + ch - 4.0f * S);
+                float maxGlowH  = 24.0f * S;
+                for (int g = 0; g < 6; ++g) {
+                    float t  = static_cast<float>(g) / 5.0f;           // 0 (widest/softest) -> 1 (brightest core)
+                    float gw = cw * (0.94f - t * 0.36f);
+                    float gh = maxGlowH * (1.0f - t * 0.68f);
+                    float gx = sx - gw * 0.5f;
+                    float gy = glowBaseY - gh;
+                    float ga = (0.09f + t * 0.13f) * a;
+                    gfx.DrawGradientRectV(gx, gy, gw, gh, UI::WithAlpha(wth.accent, 0.0f), UI::WithAlpha(wth.accent, ga));
+                }
             } else if (hasWep) {
                 gfx.DrawRoundedRect(x0, y0, cw, ch, boxR, kDarkBg, 10);
             } else {
@@ -6497,15 +8459,18 @@ private:
 
                 if (showAmmo) {
                     float barY = y0 + ch - ammoBarH;
+                    // Sleek dark-indigo ammo footer bar (exact match to reference!)
                     gfx.DrawRoundedRect4(x0, barY, cw, ammoBarH, 0.0f, 0.0f, boxR, boxR,
-                        UI::RGBA(11, 13, 17, static_cast<uint8_t>(210 * a)), 10);
+                        hovered ? UI::RGBA(40, 48, 66, static_cast<uint8_t>(242 * a))
+                                : UI::RGBA(28, 33, 48, static_cast<uint8_t>(228 * a)), 10);
 
                     uint32_t magSize = GetWeaponClipSize(wep.id);
                     float sz = 14.5f * S;
+                    float ammoTextY = barY + (ammoBarH - sz) * 0.5f - 1.0f * S;
                     if (magSize <= 1) {
                         char tBuf[16]{};
                         std::snprintf(tBuf, sizeof(tBuf), "%u", wep.ammoTotal);
-                        gfx.DrawText(tBuf, sx, barY + 3.0f * S, UI::FontStyle::CoolveticaBold, sz,
+                        gfx.DrawText(tBuf, sx, ammoTextY, UI::FontStyle::CoolveticaBold, sz,
                             hovered ? kGold : kWhite, UI::Align::Center, false);
                     } else {
                         uint32_t reserve = (wep.ammoTotal > wep.ammoClip) ? (wep.ammoTotal - wep.ammoClip) : 0;
@@ -6516,9 +8481,9 @@ private:
                         float wR = gfx.MeasureTextWidth(rBuf, UI::FontStyle::Coolvetica, sz);
                         float totalW = wC + 6.0f * S + wR;
                         float tx = sx - totalW * 0.5f;
-                        gfx.DrawText(cBuf, tx, barY + 3.0f * S, UI::FontStyle::CoolveticaBold, sz,
+                        gfx.DrawText(cBuf, tx, ammoTextY, UI::FontStyle::CoolveticaBold, sz,
                             hovered ? kGold : kWhite, UI::Align::Left, false);
-                        gfx.DrawText(rBuf, tx + wC + 6.0f * S, barY + 3.0f * S, UI::FontStyle::Coolvetica, sz,
+                        gfx.DrawText(rBuf, tx + wC + 6.0f * S, ammoTextY, UI::FontStyle::Coolvetica, sz,
                             kMuted, UI::Align::Left, false);
                     }
                 }
@@ -6528,27 +8493,30 @@ private:
             }
         }
 
-        // Center Hub Text (GTA IV Warm Gold + Crisp White, Zero Borders!)
+        // Clean Floating Center Hub Text (Smaller & theme-accented — exact GTA 6 reference!)
         const auto& selSlot = wheelSlots[wheelHoverSlot];
         if (!selSlot.weapons.empty()) {
             int idx = std::max(0, std::min(selSlot.activeIdx, static_cast<int>(selSlot.weapons.size()) - 1));
             const auto& sw = selSlot.weapons[idx];
-            gfx.DrawText(GetWeaponName(sw.id), cx, cy - 30.0f * S, UI::FontStyle::BebasCaps, 31.0f * S,
-                kWhite, UI::Align::Center, true);
-            const char* sub = (sw.id == state.weaponId) ? "EQUIPPED" : "RELEASE TAB TO EQUIP";
-            gfx.DrawText(sub, cx, cy + 4.0f * S, UI::FontStyle::BebasCaps, 16.5f * S,
+            gfx.DrawText(GetWeaponName(sw.id), cx, cy - 22.0f * S, UI::FontStyle::BebasCaps, 22.5f * S,
                 kGold, UI::Align::Center, true);
+            const char* typeSub = IsMeleeWeapon(sw.id) ? selSlot.category : GetWeaponStats(sw.id).subtitle;
+            gfx.DrawText(typeSub, cx, cy + 4.0f * S, UI::FontStyle::BebasCaps, 14.5f * S,
+                kWhite, UI::Align::Center, true);
             if (selSlot.weapons.size() > 1) {
                 char scBuf[32]{};
                 std::snprintf(scBuf, sizeof(scBuf), "SCROLL  (%d / %d)", idx + 1, static_cast<int>(selSlot.weapons.size()));
-                gfx.DrawText(scBuf, cx, cy + 27.0f * S, UI::FontStyle::Coolvetica, 12.5f * S,
+                gfx.DrawText(scBuf, cx, cy + 23.0f * S, UI::FontStyle::Coolvetica, 11.5f * S,
                     kMuted, UI::Align::Center, false);
             }
+            // Bottom-Right GTA 6 Weapon Stats Card (automatically hides for Melee & Unarmed!)
+            DrawWeaponWheelStatsCard(S, a, sw.id);
         } else {
-            gfx.DrawText(selSlot.category, cx, cy - 22.0f * S, UI::FontStyle::BebasCaps, 27.0f * S,
+            gfx.DrawText(selSlot.category, cx, cy - 18.0f * S, UI::FontStyle::BebasCaps, 20.5f * S,
                 kMuted, UI::Align::Center, true);
-            gfx.DrawText("EMPTY SLOT", cx, cy + 8.0f * S, UI::FontStyle::BebasCaps, 15.5f * S,
+            gfx.DrawText("EMPTY SLOT", cx, cy + 5.0f * S, UI::FontStyle::BebasCaps, 13.5f * S,
                 UI::RGBA(130, 138, 150, static_cast<uint8_t>(170 * a)), UI::Align::Center, true);
+            if (state.inVehicle) DrawWeaponWheelVehicleStatsCard(S, a, false);
         }
     }
 

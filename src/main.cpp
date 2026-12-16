@@ -112,12 +112,15 @@ using HudTextPrintFn = void(__cdecl*)(float, float, const uint16_t*, int, int);
 HudTextPrintFn g_origHudPrintTopDown  = nullptr;
 HudTextPrintFn g_origHudPrintBottomUp = nullptr;
 
-// Hook for CRadioHud::Draw (0x0093A1F0) & CRadioHud::IsVisible (0x009383E0)
-// Suppresses vanilla top-center radio switcher & drives our custom switcher under the compass!
+// Hook for CRadioHud::Draw (0x0093A1F0), CRadioHud::DrawLogos (0x0093A430) & CRadioHud::IsVisible (0x009383E0)
+// Suppresses both vanilla radio text AND vanilla horizontal radio logos when Custom Radio Switcher is enabled!
 using RadioHudDrawFn      = void(__cdecl*)();
 using RadioHudIsVisibleFn = bool(__cdecl*)();
 RadioHudDrawFn      g_origRadioHudDraw      = nullptr;
+RadioHudDrawFn      g_origRadioHudDrawLogos = nullptr;
 RadioHudIsVisibleFn g_fnRadioHudIsVisible   = nullptr;
+const int32_t*      g_pRadioHudHoverIdx     = nullptr;
+const int32_t*      g_pRadioHudState        = nullptr;
 
 // Hook inside scrThread::Run (right after mov [sm_CurrentThread], edi) — runs on the REAL Main Script Thread
 // with a live valid GtaThread*, making ADD_BLIP_FOR_COORD, ADD_BLIP_FOR_CAR, REQUEST_MODEL & CREATE_CAR 100% native!
@@ -328,7 +331,7 @@ void __cdecl hkDrawRadarMaskCapture(float cx, float cy, float rx, float ry, uint
 void __cdecl hkDrawRadarBackdrop() {
     if (!g_hud || !g_hud->cfg.enabled || !g_hud->cfg.enableRadarDayNight || !g_origDrawRadarMask) return;
     if (g_pIsPauseMap && *g_pIsPauseMap != 0) return;
-    if (g_hud->Is3DMinimapActive()) return; // 3D Minimap replaces 2D radar cleanly!
+    if (g_hud->Is3DMinimapActive() || g_hud->IsPhotoModeOpen()) return; // 3D Minimap or Photo Mode hides 2D radar cleanly!
 
     float d = g_hud->radarDayFactor; // 1.0 = Day, 0.0 = Night
     uint8_t cr = static_cast<uint8_t>(10.0f  + (242.0f - 10.0f)  * d);
@@ -356,8 +359,8 @@ void __cdecl hkDrawRadarBackdrop() {
 void __fastcall hkDrawRadarTileExec(void* cmd, void* /*edx*/) {
     if (!g_origRadarTileExec) return;
     bool isPause = (g_pIsPauseMap && *g_pIsPauseMap != 0);
-    if (!isPause && g_hud && g_hud->cfg.enabled && g_hud->Is3DMinimapActive()) {
-        return; // Hide 2D radar tiles underneath 3D Minimap!
+    if (!isPause && g_hud && g_hud->cfg.enabled && (g_hud->Is3DMinimapActive() || g_hud->IsPhotoModeOpen())) {
+        return; // Hide 2D radar tiles underneath 3D Minimap or in Photo Mode!
     }
     if (isPause || !g_hud || !g_hud->cfg.enabled) {
         g_origRadarTileExec(cmd);
@@ -417,8 +420,8 @@ void __fastcall hkDrawRadarBlipSprite(void* tex, void* /*edx*/, const float* pos
             g_hud->OnCapturePlayerArrowAngle(angleRad);
             return; // Suppress blurry vanilla triangle cleanly!
         }
-        if (g_hud->Is3DMinimapActive()) {
-            return; // Hide all 2D radar blips while 3D Minimap is active (3D Minimap renders its own crisp icons!)
+        if (g_hud->Is3DMinimapActive() || g_hud->IsPhotoModeOpen()) {
+            return; // Hide all 2D radar blips while 3D Minimap or Photo Mode is active!
         }
 
         // GTA 6 Hardcore Mode: hide flashing red/blue police blips when wanted!
@@ -641,14 +644,40 @@ __declspec(naked) void hkScrThreadStart() {
 }
 
 void __cdecl hkRadioHudDraw() {
+    bool suppressVanilla = false;
     if (g_hud && g_hud->cfg.enabled) {
-        bool isVis = g_fnRadioHudIsVisible ? g_fnRadioHudIsVisible() : false;
+        bool isVis = (g_fnRadioHudIsVisible && g_fnRadioHudIsVisible()) ||
+                     (g_pRadioHudState && *g_pRadioHudState != 0);
         if (isVis) {
-            g_hud->OnRadioSwitcherVisible(); // Smoothly hide Cop Scanner while native radio switcher is open!
+            int32_t hIdx = g_pRadioHudHoverIdx ? *g_pRadioHudHoverIdx : -1;
+            g_hud->OnRadioSwitcherVisible(hIdx); // Live hovered station index on every scroll notch!
+        }
+        if (g_hud->cfg.showCustomRadioHud) {
+            suppressVanilla = true;
         }
     }
-    if (g_origRadioHudDraw) {
-        g_origRadioHudDraw(); // Always render GTA IV's native radio channel switcher!
+    if (!suppressVanilla && g_origRadioHudDraw) {
+        g_origRadioHudDraw();
+    }
+}
+
+void __cdecl hkRadioHudDrawLogos() {
+    bool suppressVanilla = false;
+    if (g_hud && g_hud->cfg.enabled) {
+        // CRadioHud::DrawLogos runs during ALL active scroll states (m_nState != 0),
+        // even before IsVisible() (m_nState > 2) turns true!
+        bool active = (g_pRadioHudState && *g_pRadioHudState != 0) ||
+                      (g_fnRadioHudIsVisible && g_fnRadioHudIsVisible());
+        if (active) {
+            int32_t hIdx = g_pRadioHudHoverIdx ? *g_pRadioHudHoverIdx : -1;
+            g_hud->OnRadioSwitcherVisible(hIdx);
+        }
+        if (g_hud->cfg.showCustomRadioHud) {
+            suppressVanilla = true;
+        }
+    }
+    if (!suppressVanilla && g_origRadioHudDrawLogos) {
+        g_origRadioHudDrawLogos();
     }
 }
 
@@ -1028,8 +1057,36 @@ void InstallRadarAndGpsPatches() {
                 }
             }
         }
-        Log("Hooked CRadioHud::Draw (0x%08X, %d caller(s); IsVisible=0x%08X) for Custom Radio Switcher!",
+        // Also hook CRadioHud::DrawLogos (0x0093A430 = radioDrawFn + 0x240, prologue: 83 EC 24 56 57 E8)
+        uint8_t* radioLogosFn = nullptr;
+        for (uintptr_t off = 0x200; off < 0x2A0; ++off) {
+            uint8_t* cand = radioDrawFn + off;
+            if (cand[0] == 0x83 && cand[1] == 0xEC && cand[2] == 0x24 &&
+                cand[3] == 0x56 && cand[4] == 0x57 && cand[5] == 0xE8 &&
+                cand[10] == 0xFF && cand[11] == 0x35) {
+                radioLogosFn = cand;
+                g_origRadioHudDrawLogos = reinterpret_cast<RadioHudDrawFn>(radioLogosFn);
+                g_pRadioHudHoverIdx     = *reinterpret_cast<const int32_t* const*>(cand + 12);
+                g_pRadioHudState        = g_pRadioHudHoverIdx ? (g_pRadioHudHoverIdx - 2) : nullptr; // 0x011A4EFC - 8 = 0x011A4EF4
+                break;
+            }
+        }
+        int hookedLogosCallers = 0;
+        if (radioLogosFn) {
+            for (uintptr_t i = 0; i + 5 < textSize; ++i) {
+                if (p[i] == 0xE8) {
+                    int32_t rel = *reinterpret_cast<const int32_t*>(p + i + 1);
+                    uintptr_t tgt = reinterpret_cast<uintptr_t>(p + i) + 5 + rel;
+                    if (tgt == reinterpret_cast<uintptr_t>(radioLogosFn)) {
+                        PatchCallRel32(p + i, reinterpret_cast<void*>(&hkRadioHudDrawLogos));
+                        ++hookedLogosCallers;
+                    }
+                }
+            }
+        }
+        Log("Hooked CRadioHud::Draw (0x%08X, %d caller(s)) + DrawLogos (0x%08X, %d caller(s); IsVisible=0x%08X) for Custom Radio Switcher!",
             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(radioDrawFn)), hookedRadioCallers,
+            static_cast<uint32_t>(reinterpret_cast<uintptr_t>(radioLogosFn)), hookedLogosCallers,
             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_fnRadioHudIsVisible)));
     } else {
         Log("WARNING: CRadioHud::Draw pattern not found; custom radio switcher will not suppress vanilla.");
@@ -1089,22 +1146,30 @@ HRESULT WINAPI hkMouseGetDeviceState(void* self, DWORD cbData, LPVOID lpvData) {
     HRESULT hr = g_origMouseGetState(self, cbData, lpvData);
     if (SUCCEEDED(hr) && lpvData && g_hud) {
         if (cbData == 256) {
-            // DirectInput8 Keyboard state: swallow ESC & movement keys while 3D World Map is open
+            // DirectInput8 Keyboard state: swallow ESC & movement keys while 3D World Map or Photo Mode is open
             // (and swallow ESC briefly after closing so GTA IV's Pause Menu NEVER opens!)
             uint8_t* keys = reinterpret_cast<uint8_t*>(lpvData);
-            if (g_hud->Is3DMapOpen()) {
+            if (g_hud->Is3DMapOpen() || g_hud->IsPhotoModeOpen()) {
                 std::memset(keys, 0, 256);
             } else if (g_hud->ShouldSwallowEsc()) {
                 keys[0x01] = 0; // DIK_ESCAPE
             }
-        } else if (cbData >= 16 && cbData <= 32 && (g_hud->IsWheelOpen() || g_hud->Is3DMapOpen())) {
+        } else if (cbData >= 16 && cbData <= 32 && (g_hud->IsWheelOpen() || g_hud->Is3DMapOpen() || g_hud->IsPhotoModeOpen())) {
             auto* ms = reinterpret_cast<DiMouseState*>(lpvData);
             if (g_hud->Is3DMapOpen()) {
                 g_hud->FeedMapMouseDelta(static_cast<int>(ms->lX), static_cast<int>(ms->lY), static_cast<int>(ms->lZ));
-            } else {
+            } else if (g_hud->IsPhotoModeOpen()) {
+                g_hud->FeedPhotoMouseDelta(static_cast<int>(ms->lX), static_cast<int>(ms->lY), static_cast<int>(ms->lZ));
+            } else if (g_hud->IsWheelOpen()) {
                 g_hud->FeedWheelMouseDelta(static_cast<int>(ms->lX), static_cast<int>(ms->lY), static_cast<int>(ms->lZ));
             }
             std::memset(lpvData, 0, cbData);
+        } else if (cbData >= 16 && cbData <= 32 && g_hud->IsNodePromptActive()) {
+            auto* ms = reinterpret_cast<DiMouseState*>(lpvData);
+            if (ms->lZ != 0) {
+                g_hud->FeedPromptScroll(static_cast<int>(ms->lZ));
+                ms->lZ = 0; // Consume scroll so GTA IV doesn't switch weapons!
+            }
         }
     }
     return hr;
@@ -1112,7 +1177,7 @@ HRESULT WINAPI hkMouseGetDeviceState(void* self, DWORD cbData, LPVOID lpvData) {
 
 HRESULT WINAPI hkMouseGetDeviceData(void* self, DWORD cbObjectData, DiDeviceObjectData* rgdod, LPDWORD pdwInOut, DWORD dwFlags) {
     HRESULT hr = g_origMouseGetData(self, cbObjectData, rgdod, pdwInOut, dwFlags);
-    if (SUCCEEDED(hr) && pdwInOut && g_hud && (g_hud->IsWheelOpen() || g_hud->Is3DMapOpen())) {
+    if (SUCCEEDED(hr) && pdwInOut && g_hud && (g_hud->IsWheelOpen() || g_hud->Is3DMapOpen() || g_hud->IsPhotoModeOpen())) {
         if (rgdod && *pdwInOut > 0 && cbObjectData >= sizeof(DiDeviceObjectData)) {
             int dx = 0, dy = 0, dz = 0;
             for (DWORD i = 0; i < *pdwInOut; ++i) {
@@ -1124,10 +1189,28 @@ HRESULT WINAPI hkMouseGetDeviceData(void* self, DWORD cbObjectData, DiDeviceObje
             }
             if (dx || dy || dz) {
                 if (g_hud->Is3DMapOpen()) g_hud->FeedMapMouseDelta(dx, dy, dz);
+                else if (g_hud->IsPhotoModeOpen()) g_hud->FeedPhotoMouseDelta(dx, dy, dz);
                 else g_hud->FeedWheelMouseDelta(dx, dy, dz);
             }
         }
         *pdwInOut = 0;
+    } else if (SUCCEEDED(hr) && pdwInOut && g_hud && g_hud->IsNodePromptActive()) {
+        if (rgdod && *pdwInOut > 0 && cbObjectData >= sizeof(DiDeviceObjectData)) {
+            int dz = 0;
+            DWORD kept = 0;
+            uint8_t* raw = reinterpret_cast<uint8_t*>(rgdod);
+            for (DWORD i = 0; i < *pdwInOut; ++i) {
+                const auto& ev = *reinterpret_cast<const DiDeviceObjectData*>(raw + i * cbObjectData);
+                if (ev.dwOfs == 8) {
+                    dz += static_cast<int32_t>(ev.dwData);
+                } else {
+                    if (kept != i) std::memcpy(raw + kept * cbObjectData, raw + i * cbObjectData, cbObjectData);
+                    ++kept;
+                }
+            }
+            if (dz != 0) g_hud->FeedPromptScroll(dz);
+            *pdwInOut = kept;
+        }
     }
     return hr;
 }

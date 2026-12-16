@@ -25,6 +25,10 @@ enum class SettingId : int {
     FocusSlowMoPreset,
     PassiveRegen,
     PersonalCar,
+    TrunkStash,
+    WitnessSystem,
+    StoreRobbery,
+    PhotoMode,
     HeatEvidence,
     VehSwapEvade,
     HardcoreNoCops,
@@ -45,6 +49,7 @@ enum class SettingId : int {
     CustomReticle,
     CompassBar,
     DynamicStatusBars,
+    AlwaysShowVehStatus,
     SpeedometerRing,
     UnitsMph,
     Clock24H,
@@ -117,6 +122,18 @@ public:
             { SettingId::PersonalCar, 0, true,  "Personal Vehicle System",
               "Save your favorite car via the Items wheel to track it on the map, compass, and call it to your location anytime.",
               "Persists across sessions in GTA6HUD_PersonalCar.ini." },
+            { SettingId::TrunkStash, 0, true,  "Trunk Weapon Stash",
+              "Walk up to the rear of your car on foot to open the trunk and stash or retrieve long guns (rifles, shotguns, snipers, RPG).",
+              "Uses GTA 6 borderless 3D floating prompts right on the trunk." },
+            { SettingId::WitnessSystem, 0, true,  "LCPD Witness System",
+              "When you commit a street crime with no wanted level, a nearby civilian may try to report you—intimidate or stop them before the timer fills.",
+              "Ties directly into your Heat & Evidence system." },
+            { SettingId::StoreRobbery, 0, true,  "Store & Diner Hold-Ups",
+              "Aim a firearm inside Burger Shot, Cluckin' Bell, Diners, or Shops to hold up the cash register for quick cash and LCPD heat.",
+              "Each shop goes on a 3-minute cooldown after being hit." },
+            { SettingId::PhotoMode, 0, true,  "Cinematic Photo Mode (F6)",
+              "Press F6 to pause the game, hide the HUD & minimap, apply GTA 6 filters, lighting & aspect ratios, and snap screenshots.",
+              "Restores GTA IV's cut CAMERA slot as a full modern GTA 6 Photo Mode." },
             { SettingId::HeatEvidence, 0, true,  "Heat & Evidence Badges",
               "Displays live LCPD evidence icons (Visual ID, Armed, Vehicle) below your wanted stars during pursuits.",
               "Shows what police currently know about you." },
@@ -190,6 +207,9 @@ public:
             { SettingId::RadioCard, 2, true,  "Radio Song & Artist Card",
               "Displays the current Liberty City radio station logo, track title, and artist when entering a car or changing stations.",
               "Fades out cleanly after a few seconds." },
+            { SettingId::AlwaysShowVehStatus, 2, true,  "Persistent Car Status Rings",
+              "Keep the Engine, Body, and Fuel status rings visible at all times while driving. Turn Off to auto-hide when unused (press H anytime to reveal).",
+              "Automatically fades in on damage, low fuel, or at gas stations when Off." },
             { SettingId::WastedBusted, 2, true,  "Cinematic Wasted / Busted Screen",
               "Replaces the default death/arrest screen with a dramatic tinted vignette and bold Pricedown title.",
               "Matches GTA VI's cinematic style." },
@@ -277,6 +297,10 @@ public:
             case SettingId::FocusAbility:      return cfg.enableFocus;
             case SettingId::PassiveRegen:      return cfg.enablePassiveRegen;
             case SettingId::PersonalCar:       return cfg.enablePersonalCar;
+            case SettingId::TrunkStash:        return cfg.enableTrunkStash;
+            case SettingId::WitnessSystem:     return cfg.enableWitnessSystem;
+            case SettingId::StoreRobbery:      return cfg.enableStoreRobbery;
+            case SettingId::PhotoMode:         return cfg.enablePhotoMode;
             case SettingId::HeatEvidence:      return cfg.showHeatEvidence;
             case SettingId::VehSwapEvade:      return cfg.enableVehSwapEvade;
             case SettingId::HardcoreNoCops:    return cfg.hardcoreNoCopBlips;
@@ -290,7 +314,8 @@ public:
             case SettingId::IslandLogos:       return cfg.showIslandLogos;
             case SettingId::CustomReticle:     return cfg.showCustomReticle;
             case SettingId::CompassBar:        return cfg.showCompass;
-            case SettingId::DynamicStatusBars: return cfg.dynamicStatusBars;
+            case SettingId::DynamicStatusBars:   return cfg.dynamicStatusBars;
+            case SettingId::AlwaysShowVehStatus: return cfg.alwaysShowVehStatus;
             case SettingId::SpeedometerRing:   return cfg.showSpeedometer;
             case SettingId::WeatherAlerts:     return cfg.enableWeatherAlerts;
             case SettingId::CashDeltas:        return cfg.showCashDeltas;
@@ -375,6 +400,10 @@ public:
             }
             case SettingId::PassiveRegen:      cfg.enablePassiveRegen   = !cfg.enablePassiveRegen; break;
             case SettingId::PersonalCar:       cfg.enablePersonalCar    = !cfg.enablePersonalCar; break;
+            case SettingId::TrunkStash:        cfg.enableTrunkStash     = !cfg.enableTrunkStash; break;
+            case SettingId::WitnessSystem:     cfg.enableWitnessSystem  = !cfg.enableWitnessSystem; break;
+            case SettingId::StoreRobbery:      cfg.enableStoreRobbery   = !cfg.enableStoreRobbery; break;
+            case SettingId::PhotoMode:         cfg.enablePhotoMode      = !cfg.enablePhotoMode; break;
             case SettingId::HeatEvidence:      cfg.showHeatEvidence     = !cfg.showHeatEvidence; break;
             case SettingId::VehSwapEvade:      cfg.enableVehSwapEvade   = !cfg.enableVehSwapEvade; break;
             case SettingId::HardcoreNoCops:    cfg.hardcoreNoCopBlips   = !cfg.hardcoreNoCopBlips; break;
@@ -390,7 +419,8 @@ public:
             case SettingId::WheelThemePreset:  cfg.wheelThemePreset     = (cfg.wheelThemePreset + dir + 7) % 7; break;
             case SettingId::CustomReticle:     cfg.showCustomReticle    = !cfg.showCustomReticle; break;
             case SettingId::CompassBar:        cfg.showCompass          = !cfg.showCompass; break;
-            case SettingId::DynamicStatusBars: cfg.dynamicStatusBars    = !cfg.dynamicStatusBars; break;
+            case SettingId::DynamicStatusBars:   cfg.dynamicStatusBars    = !cfg.dynamicStatusBars; break;
+            case SettingId::AlwaysShowVehStatus: cfg.alwaysShowVehStatus  = !cfg.alwaysShowVehStatus; break;
             case SettingId::SpeedometerRing:   cfg.showSpeedometer      = !cfg.showSpeedometer; break;
             case SettingId::UnitsMph:          cfg.useMph               = !cfg.useMph; break;
             case SettingId::Clock24H:          cfg.clock24Hour          = !cfg.clock24Hour; break;
