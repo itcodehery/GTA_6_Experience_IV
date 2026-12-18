@@ -35,6 +35,7 @@ enum class SettingId : int {
 
     // MAP & RADAR
     StartMapIn2D,
+    WorldMapLightMode,
     Enable3DMinimap,
     Auto3DMinimapCar,
     RadarDayNight,
@@ -146,8 +147,11 @@ public:
 
             // --- 1: MAP & RADAR ---
             { SettingId::StartMapIn2D, 1, true,  "Start World Map in 2D Mode",
-              "Opens the M World Map directly in top-down 2D view instead of the tilted 3D Liberty City skyline.",
-              "You can still press V anytime inside the map to toggle between 2D and 3D." },
+              "Opens the M World Map directly in top-down 2D view instead of zooming into the 3D skyline.",
+              "You can always press V inside the map to return to 2D view." },
+            { SettingId::WorldMapLightMode, 1, true,  "World Map Light Mode",
+              "Switches the World Map terrain, water, roads, and 3D buildings to bright GTA VI coastal Light Mode while keeping your chosen UI color theme.",
+              "Applies instantly." },
             { SettingId::Enable3DMinimap, 1, true,  "Enable 3D Minimap",
               "Allows the minimap to render Liberty City in live tilted 3D with real vector roads and architectural buildings.",
               "Press N in-game to toggle 3D Minimap on or off manually." },
@@ -305,6 +309,7 @@ public:
             case SettingId::VehSwapEvade:      return cfg.enableVehSwapEvade;
             case SettingId::HardcoreNoCops:    return cfg.hardcoreNoCopBlips;
             case SettingId::StartMapIn2D:      return cfg.startMapIn2D;
+            case SettingId::WorldMapLightMode: return cfg.worldMapLightMode;
             case SettingId::Enable3DMinimap:   return cfg.enable3DMinimap;
             case SettingId::Auto3DMinimapCar:  return cfg.auto3DMinimapCar;
             case SettingId::RadarDayNight:     return cfg.enableRadarDayNight;
@@ -408,6 +413,7 @@ public:
             case SettingId::VehSwapEvade:      cfg.enableVehSwapEvade   = !cfg.enableVehSwapEvade; break;
             case SettingId::HardcoreNoCops:    cfg.hardcoreNoCopBlips   = !cfg.hardcoreNoCopBlips; break;
             case SettingId::StartMapIn2D:      cfg.startMapIn2D         = !cfg.startMapIn2D; break;
+            case SettingId::WorldMapLightMode: cfg.worldMapLightMode    = !cfg.worldMapLightMode; break;
             case SettingId::Enable3DMinimap:   cfg.enable3DMinimap      = !cfg.enable3DMinimap; break;
             case SettingId::Auto3DMinimapCar:  cfg.auto3DMinimapCar     = !cfg.auto3DMinimapCar; break;
             case SettingId::RadarDayNight:     cfg.enableRadarDayNight  = !cfg.enableRadarDayNight; break;

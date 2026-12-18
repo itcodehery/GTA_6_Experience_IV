@@ -45,6 +45,27 @@ struct RoadSeg {
     float    halfW;
     uint32_t kind;    // 0=street, 1=avenue, 2=highway/bridge
 };
+
+struct CityMeshHeader {
+    uint32_t magic;     // 'L3GM' = 0x4D47334C
+    uint32_t version;   // 1
+    uint32_t gridN;     // 16
+    uint32_t totalTris;
+    float    minX, maxX, minY, maxY;
+};
+
+struct CityMeshCell {
+    uint32_t offset;
+    uint32_t count;
+};
+
+struct CityMeshTri {
+    int16_t x0, y0, z0;
+    int16_t x1, y1, z1;
+    int16_t x2, y2, z2;
+    uint8_t shade;
+    uint8_t kind; // 0=wall, 1=roof, 2=tall/landmark
+};
 #pragma pack(pop)
 
 struct Vertex3D {
@@ -192,20 +213,39 @@ public:
     float worldMinX = -2400.0f, worldMaxX = 2600.0f;
     float worldMinY = -2400.0f, worldMaxY = 2600.0f;
 
-    std::vector<MapBuilding> buildings;
-    std::vector<RoadSeg>     roads;
+    std::vector<MapBuilding>  buildings;
+    std::vector<RoadSeg>      roads;
+    bool                      meshLoaded = false;
+    uint32_t                  meshGridN  = 16;
+    float                     meshMinX = -2400.0f, meshMaxX = 2600.0f;
+    float                     meshMinY = -2400.0f, meshMaxY = 2600.0f;
+    std::vector<CityMeshCell> meshCells;
+    std::vector<CityMeshTri>  meshTris;
+    struct NikoVert {
+        float x, y, z;
+        float nx, ny, nz;
+        float u, v;
+    };
+    bool                      nikoMeshLoaded = false;
+    std::vector<NikoVert>     nikoParts[6];
+    std::string               nikoTexPaths[6];
     std::string darkGroundPngPath;
     std::string lightGroundPngPath;
 
-    // Offscreen RenderTarget for 100% pixel-perfect rounded-corner 3D Minimap!
+    // Offscreen RenderTarget + matching Hardware DepthStencil for 100% pixel-perfect Z-buffered 3D Minimap!
     IDirect3DTexture9* miniRT = nullptr;
-    static constexpr int kMiniRtW = 512;
-    static constexpr int kMiniRtH = 384;
+    IDirect3DSurface9* miniDS = nullptr;
+    static constexpr int kMiniRtW = 768;
+    static constexpr int kMiniRtH = 512;
 
     void OnLostDevice() {
         if (miniRT) {
             miniRT->Release();
             miniRT = nullptr;
+        }
+        if (miniDS) {
+            miniDS->Release();
+            miniDS = nullptr;
         }
     }
 
@@ -231,9 +271,12 @@ public:
     // Filter sidebar
     MarkerCategory activeCategory = MarkerCategory::All;
 
-    // Active Menu Page: 0 = 3D/2D Map, 1 = GTA 6 Mod Settings Page!
-    int  activeMenuPage = 0;
-    bool prevKeyTab     = false;
+    // Active Menu Page: 0 = 3D/2D Map, 1 = GTA 6 Mod Settings Page, 2 = Live 3D NIKO Character Screen!
+    int   activeMenuPage = 0;
+    float nikoOrbitYaw   = 0.0f;
+    bool  nikoDetailView = false;
+    float nikoDetailEase = 0.0f;
+    bool  prevKeyTab     = false;
     SettingsUI::ModSettingsMenu settingsMenu;
 
     // Key edge tracking
@@ -301,6 +344,56 @@ public:
             }
             std::fclose(rf);
         }
+
+        // Load REAL Low-Poly 3D Liberty City Mesh extracted directly from GTA IV's open-world LODs!
+        std::string meshPath = mapDir + "\\liberty_3d_mesh.bin";
+        FILE* mf = nullptr;
+        if (fopen_s(&mf, meshPath.c_str(), "rb") == 0 && mf) {
+            CityMeshHeader mhdr{};
+            if (std::fread(&mhdr, sizeof(mhdr), 1, mf) == 1 &&
+                mhdr.magic == 0x4D47334C && mhdr.version == 1 &&
+                mhdr.gridN >= 1 && mhdr.gridN <= 64 && mhdr.totalTris > 0 && mhdr.totalTris <= 1500000) {
+                meshGridN = mhdr.gridN;
+                meshMinX  = mhdr.minX; meshMaxX = mhdr.maxX;
+                meshMinY  = mhdr.minY; meshMaxY = mhdr.maxY;
+                size_t cellCnt = static_cast<size_t>(meshGridN) * static_cast<size_t>(meshGridN);
+                meshCells.resize(cellCnt);
+                if (std::fread(meshCells.data(), sizeof(CityMeshCell), cellCnt, mf) == cellCnt) {
+                    meshTris.resize(mhdr.totalTris);
+                    size_t tgot = std::fread(meshTris.data(), sizeof(CityMeshTri), mhdr.totalTris, mf);
+                    if (tgot == mhdr.totalTris) {
+                        meshLoaded = true;
+                        bldVerts.reserve(180000);
+                    } else {
+                        meshTris.clear();
+                        meshCells.clear();
+                    }
+                }
+            }
+            std::fclose(mf);
+        }
+
+        // Load REAL 3D Niko Bellic character mesh & DDS diffuse textures (extracted from playerped.rpf!)
+        std::string nikoPath = mapDir + "\\niko_3d.bin";
+        FILE* nf = nullptr;
+        if (fopen_s(&nf, nikoPath.c_str(), "rb") == 0 && nf) {
+            uint32_t magic = 0, ver = 0, pCnt = 0;
+            if (std::fread(&magic, 4, 1, nf) == 1 && std::fread(&ver, 4, 1, nf) == 1 && std::fread(&pCnt, 4, 1, nf) == 1 &&
+                magic == 0x4F4B494Eu && ver == 1 && pCnt == 6) {
+                bool ok = true;
+                for (int pi = 0; pi < 6; ++pi) {
+                    uint32_t triCnt = 0;
+                    if (std::fread(&triCnt, 4, 1, nf) != 1 || triCnt > 50000) { ok = false; break; }
+                    nikoParts[pi].resize(static_cast<size_t>(triCnt) * 3u);
+                    if (triCnt > 0 && std::fread(nikoParts[pi].data(), sizeof(NikoVert), nikoParts[pi].size(), nf) != nikoParts[pi].size()) {
+                        ok = false; break;
+                    }
+                    nikoTexPaths[pi] = mapDir + "\\niko_" + std::to_string(pi) + ".png";
+                }
+                nikoMeshLoaded = ok;
+            }
+            std::fclose(nf);
+        }
     }
 
     void Open(float playerX, float playerY, float screenW, float screenH, bool startIn2D = false) {
@@ -308,12 +401,12 @@ public:
         activeMenuPage = 0;
         targetCamX = camX = playerX;
         targetCamY = camY = playerY;
-        targetCamDist = 920.0f;
-        camDist = 1150.0f;
+        targetCamDist = 1750.0f;
+        camDist = 1950.0f;
         targetCamYaw = camYaw = 0.0f;
         is2DView = startIn2D;
-        targetCamPitch = startIn2D ? 88.5f : 44.0f;
-        camPitch       = startIn2D ? 88.5f : 52.0f;
+        targetCamPitch = 88.5f;
+        camPitch       = 88.5f;
         openAnim = 0.0f;
         cursorX = screenW * 0.5f;
         cursorY = screenH * 0.5f;
@@ -573,10 +666,9 @@ public:
         }
     }
 
-    // Bulletproof 3D->2D (D3DFVF_XYZRHW) clipped triangle rasterizer:
-    // Works 100% identically on EVERY D3D9 driver, wrapper, DXVK, and PureDevice (never turns black!)
+    // Bulletproof 3D->2D (D3DFVF_XYZRHW) clipped triangle rasterizer (with optional real hardware Z-buffer!):
     void DrawTris3DAs2D(UI::Renderer& gfx, const Mat4& vp, float vpX, float vpY, float vpW, float vpH,
-                        const std::vector<Vertex3D>& src) {
+                        const std::vector<Vertex3D>& src, bool useDepth = false) {
         if (src.size() < 3 || !gfx.device) return;
         struct ClipV { float x, y, z, w; D3DCOLOR col; };
         auto toClip = [&](const Vertex3D& v) -> ClipV {
@@ -592,7 +684,8 @@ public:
             float invW = 1.0f / std::max(c.w, 0.001f);
             float sx = vpX + (c.x * invW * 0.5f + 0.5f) * vpW - 0.5f;
             float sy = vpY + (0.5f - c.y * invW * 0.5f) * vpH - 0.5f;
-            return { sx, sy, 0.0f, 1.0f, c.col };
+            float sz = useDepth ? Clamp(c.z * invW, 0.0001f, 0.9999f) : 0.0f;
+            return { sx, sy, sz, useDepth ? invW : 1.0f, c.col };
         };
 
         constexpr float kNearW = 2.0f;
@@ -646,6 +739,12 @@ public:
 
         if (out2D.size() < 3) return;
         gfx.SetColorMode();
+        if (useDepth) {
+            gfx.device->SetRenderState(D3DRS_ZENABLE, TRUE);
+            gfx.device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+            gfx.device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+            gfx.device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+        }
         constexpr size_t kMaxVerts = 24000;
         size_t total = (out2D.size() / 3) * 3;
         for (size_t off = 0; off < total; off += kMaxVerts) {
@@ -654,6 +753,11 @@ public:
             if (cnt >= 3) {
                 gfx.device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(cnt / 3), out2D.data() + off, sizeof(UI::Vertex2D));
             }
+        }
+        if (useDepth) {
+            gfx.device->SetRenderState(D3DRS_ZENABLE, FALSE);
+            gfx.device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+            gfx.device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
         }
     }
 
@@ -736,10 +840,15 @@ public:
         gfx.device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
         gfx.device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
         gfx.device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
-        gfx.device->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 8);
+        gfx.device->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 16);
+        float lodBias = -0.6f;
+        DWORD lodBiasDw = 0;
+        std::memcpy(&lodBiasDw, &lodBias, sizeof(lodBiasDw));
+        gfx.device->SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, lodBiasDw);
         gfx.device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
         gfx.device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
         gfx.device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(tris.size() / 3), tris.data(), sizeof(UI::TexVertex2D));
+        gfx.device->SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, 0);
     }
 
     // Shared 3D Ground + Multi-Tier Architectural Buildings renderer (used by BOTH Fullscreen Map & 3D Minimap!)
@@ -799,15 +908,15 @@ public:
             DrawGroundGrid2D(gfx, groundTex->tex, vp, vpX, vpY, vpW, vpH, gTint);
         }
 
-        // 1b) Infinite-Resolution 3D Vector Road Ribbons (tight minimap cull + dedicated curb/fill budgets -> ZERO flicker!)
-        if (!roads.empty() && focusDist < 2600.0f) {
+        // 1b) Infinite-Resolution 3D Vector Road Ribbons (full city budget -> ZERO dropped roads or blurry mid-road patches!)
+        if (!roads.empty() && focusDist < 5500.0f) {
             float rCull = (focusDist < 450.0f)
-                ? (focusDist * 1.45f + 160.0f)
-                : std::min(2200.0f, focusDist * 1.9f + 380.0f);
+                ? (focusDist * 2.1f + 320.0f)
+                : std::min(3800.0f, focusDist * 2.4f + 500.0f);
             float rCull2 = rCull * rCull;
             roadVerts.clear();
-            constexpr size_t kMaxCurbVerts = 20000;
-            constexpr size_t kMaxRoadVerts = 45000; // 15,000 triangles max (zero heap bloat!)
+            constexpr size_t kMaxCurbVerts = 120000;
+            constexpr size_t kMaxRoadVerts = 280000;
 
             D3DCOLOR curbSt  = isDark ? UI::RGBA(14, 18, 24, 235)   : UI::RGBA(116, 126, 138, 235);
             D3DCOLOR fillSt  = (isDark && mapTheme) ? mapTheme->mapRoad    : (isDark ? UI::RGBA(68, 82, 100, 248)  : UI::RGBA(250, 252, 255, 252));
@@ -862,10 +971,28 @@ public:
             }
         }
 
-        // 2) Live GPS Route Polyline on 3D Ground Plane (smoothly fades & clears behind car in 3D minimap!)
+        // 2) Live GPS Route Polyline on 3D Ground Plane (borderless, Chaikin-smoothed curvy corners, seamless round joints!)
         auto drawGpsPolyline = [&](float alphaMul) {
             if (gpsRoute.size() < 2) return;
-            const size_t n = gpsRoute.size();
+
+            // 2-pass Chaikin corner-cutting subdivision so sharp intersections become silky-smooth curves!
+            std::vector<GpsPoint2D> smoothPts = gpsRoute;
+            if (smoothPts.size() >= 3 && smoothPts.size() <= 300) {
+                for (int pass = 0; pass < 2; ++pass) {
+                    std::vector<GpsPoint2D> nextPts;
+                    nextPts.reserve(smoothPts.size() * 2);
+                    nextPts.push_back(smoothPts.front());
+                    for (size_t i = 0; i + 1 < smoothPts.size(); ++i) {
+                        const auto& p0 = smoothPts[i];
+                        const auto& p1 = smoothPts[i + 1];
+                        nextPts.push_back({ p0.x * 0.75f + p1.x * 0.25f, p0.y * 0.75f + p1.y * 0.25f });
+                        nextPts.push_back({ p0.x * 0.25f + p1.x * 0.75f, p0.y * 0.25f + p1.y * 0.75f });
+                    }
+                    nextPts.push_back(smoothPts.back());
+                    smoothPts = std::move(nextPts);
+                }
+            }
+            const size_t n = smoothPts.size();
 
             auto drawSeg = [&](float ax, float ay, float bx, float by, float segFade) {
                 float aTot = alphaMul * segFade;
@@ -873,16 +1000,16 @@ public:
                 float s0x = 0.0f, s0y = 0.0f, s1x = 0.0f, s1y = 0.0f;
                 if (!ProjectWithMat(vp, ax, ay, 2.5f, vpX, vpY, vpW, vpH, s0x, s0y)) return;
                 if (!ProjectWithMat(vp, bx, by, 2.5f, vpX, vpY, vpW, vpH, s1x, s1y)) return;
-                D3DCOLOR glowCol = isDark ? UI::RGBA(14, 16, 20, static_cast<uint8_t>(185 * aTot))
-                                          : UI::RGBA(24, 28, 34, static_cast<uint8_t>(175 * aTot));
+                // Clean, borderless solid themed strip + round joint caps (zero V-notches, zero borders!)
                 D3DCOLOR coreCol = UI::WithAlpha(gpsCol, aTot);
-                gfx.DrawLine(s0x, s0y, s1x, s1y, gpsWidthPx + 2.8f, glowCol);
                 gfx.DrawLine(s0x, s0y, s1x, s1y, gpsWidthPx, coreCol);
+                gfx.DrawCircle(s0x, s0y, gpsWidthPx * 0.5f, coreCol, 10);
+                gfx.DrawCircle(s1x, s1y, gpsWidthPx * 0.5f, coreCol, 10);
             };
 
             if (!fadeGpsBehindPlayer) {
                 for (size_t i = 1; i < n; ++i) {
-                    drawSeg(gpsRoute[i - 1].x, gpsRoute[i - 1].y, gpsRoute[i].x, gpsRoute[i].y, 1.0f);
+                    drawSeg(smoothPts[i - 1].x, smoothPts[i - 1].y, smoothPts[i].x, smoothPts[i].y, 1.0f);
                 }
                 return;
             }
@@ -891,10 +1018,10 @@ public:
             size_t bestSeg = 0;
             float  bestT   = 0.0f;
             float  bestD2  = 1e30f;
-            float  footX   = gpsRoute[0].x, footY = gpsRoute[0].y;
+            float  footX   = smoothPts[0].x, footY = smoothPts[0].y;
             for (size_t i = 0; i + 1 < n; ++i) {
-                float ax = gpsRoute[i].x,     ay = gpsRoute[i].y;
-                float bx = gpsRoute[i + 1].x, by = gpsRoute[i + 1].y;
+                float ax = smoothPts[i].x,     ay = smoothPts[i].y;
+                float bx = smoothPts[i + 1].x, by = smoothPts[i + 1].y;
                 float vx = bx - ax, vy = by - ay;
                 float len2 = vx * vx + vy * vy;
                 float t = (len2 > 1e-4f) ? Clamp(((fadePlayerX - ax) * vx + (fadePlayerY - ay) * vy) / len2, 0.0f, 1.0f) : 0.0f;
@@ -913,18 +1040,18 @@ public:
             // Cumulative arc-length along polyline
             std::vector<float> cumLen(n, 0.0f);
             for (size_t i = 1; i < n; ++i) {
-                float dx = gpsRoute[i].x - gpsRoute[i - 1].x;
-                float dy = gpsRoute[i].y - gpsRoute[i - 1].y;
+                float dx = smoothPts[i].x - smoothPts[i - 1].x;
+                float dy = smoothPts[i].y - smoothPts[i - 1].y;
                 cumLen[i] = cumLen[i - 1] + std::sqrt(dx * dx + dy * dy);
             }
             float segLenBest = cumLen[bestSeg + 1] - cumLen[bestSeg];
             float footS = cumLen[bestSeg] + bestT * segLenBest;
 
             // Determine which end is the destination (farthest from player)
-            float dFront2 = (gpsRoute[0].x - fadePlayerX) * (gpsRoute[0].x - fadePlayerX) +
-                            (gpsRoute[0].y - fadePlayerY) * (gpsRoute[0].y - fadePlayerY);
-            float dBack2  = (gpsRoute[n - 1].x - fadePlayerX) * (gpsRoute[n - 1].x - fadePlayerX) +
-                            (gpsRoute[n - 1].y - fadePlayerY) * (gpsRoute[n - 1].y - fadePlayerY);
+            float dFront2 = (smoothPts[0].x - fadePlayerX) * (smoothPts[0].x - fadePlayerX) +
+                            (smoothPts[0].y - fadePlayerY) * (smoothPts[0].y - fadePlayerY);
+            float dBack2  = (smoothPts[n - 1].x - fadePlayerX) * (smoothPts[n - 1].x - fadePlayerX) +
+                            (smoothPts[n - 1].y - fadePlayerY) * (smoothPts[n - 1].y - fadePlayerY);
             bool destAtBack = (dBack2 >= dFront2);
 
             const float kFadeDist = 18.0f; // smoothly fade out over 18m behind the car
@@ -937,22 +1064,75 @@ public:
 
             for (size_t i = 0; i + 1 < n; ++i) {
                 if (i == bestSeg) {
-                    // Split the segment right under the car for seamless fading with zero vertex popping!
                     float f0 = fadeAtS((cumLen[i] + footS) * 0.5f);
                     float f1 = fadeAtS((footS + cumLen[i + 1]) * 0.5f);
-                    drawSeg(gpsRoute[i].x, gpsRoute[i].y, footX, footY, f0);
-                    drawSeg(footX, footY, gpsRoute[i + 1].x, gpsRoute[i + 1].y, f1);
+                    drawSeg(smoothPts[i].x, smoothPts[i].y, footX, footY, f0);
+                    drawSeg(footX, footY, smoothPts[i + 1].x, smoothPts[i + 1].y, f1);
                 } else {
                     float midS = (cumLen[i] + cumLen[i + 1]) * 0.5f;
-                    drawSeg(gpsRoute[i].x, gpsRoute[i].y, gpsRoute[i + 1].x, gpsRoute[i + 1].y, fadeAtS(midS));
+                    drawSeg(smoothPts[i].x, smoothPts[i].y, smoothPts[i + 1].x, smoothPts[i + 1].y, fadeAtS(midS));
                 }
             }
         };
         drawGpsPolyline(1.0f);
 
-        // 3) Extruded Architectural 3D Buildings (Multi-tier setbacks, penthouses, spires, edge highlights!)
+        // 3) REAL Low-Poly 3D Liberty City Mesh (extracted directly from GTA IV's open-world LODs, Hardware Z-Buffered!)
         float heightScale = Clamp((88.5f - pitchDeg) / 38.0f, 0.03f, 1.0f) * heightMul;
-        if (dataLoaded && heightScale > 0.04f) {
+        if (meshLoaded && heightScale > 0.04f) {
+            dev->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+
+            float maxCullDist = (focusDist < 450.0f) ? (focusDist * 2.2f + 280.0f) : (focusDist * 2.65f + 560.0f);
+            float cellW = (meshMaxX - meshMinX) / static_cast<float>(meshGridN);
+            float cellH = (meshMaxY - meshMinY) / static_cast<float>(meshGridN);
+            int gx0 = std::max(0, static_cast<int>(std::floor((focusX - maxCullDist - meshMinX) / cellW)));
+            int gx1 = std::min(static_cast<int>(meshGridN) - 1, static_cast<int>(std::floor((focusX + maxCullDist - meshMinX) / cellW)));
+            int gy0 = std::max(0, static_cast<int>(std::floor((focusY - maxCullDist - meshMinY) / cellH)));
+            int gy1 = std::min(static_cast<int>(meshGridN) - 1, static_cast<int>(std::floor((focusY + maxCullDist - meshMinY) / cellH)));
+
+            struct CellPick { int idx; float d2; };
+            std::vector<CellPick> nearCells;
+            nearCells.reserve(64);
+            for (int gy = gy0; gy <= gy1; ++gy) {
+                float cy = meshMinY + (static_cast<float>(gy) + 0.5f) * cellH;
+                for (int gx = gx0; gx <= gx1; ++gx) {
+                    float cx = meshMinX + (static_cast<float>(gx) + 0.5f) * cellW;
+                    float dx = cx - focusX, dy = cy - focusY;
+                    int ci = gy * static_cast<int>(meshGridN) + gx;
+                    if (meshCells[ci].count > 0) nearCells.push_back({ ci, dx * dx + dy * dy });
+                }
+            }
+            std::sort(nearCells.begin(), nearCells.end(), [](const CellPick& a, const CellPick& b) { return a.d2 < b.d2; });
+
+            const size_t kMaxTriVerts = (focusDist < 450.0f) ? (48000u * 3u) : (110000u * 3u);
+            bldVerts.clear();
+
+            float baseR = isDark ? (mapTheme ? mapTheme->bldR : 56.0f) : 196.0f;
+            float baseG = isDark ? (mapTheme ? mapTheme->bldG : 64.0f) : 206.0f;
+            float baseB = isDark ? (mapTheme ? mapTheme->bldB : 76.0f) : 218.0f;
+
+            for (const auto& cp : nearCells) {
+                if (bldVerts.size() >= kMaxTriVerts) break;
+                const auto& cell = meshCells[cp.idx];
+                uint32_t end = std::min<uint32_t>(static_cast<uint32_t>(meshTris.size()), cell.offset + cell.count);
+                for (uint32_t ti = cell.offset; ti < end; ++ti) {
+                    if (bldVerts.size() + 3 > kMaxTriVerts) break;
+                    const auto& t = meshTris[ti];
+                    float f = static_cast<float>(t.shade) / 255.0f;
+                    float mult = (t.kind == 1) ? (0.82f + 0.42f * f) : ((t.kind == 2) ? (0.58f + 0.58f * f) : (0.52f + 0.54f * f));
+                    uint8_t cr = static_cast<uint8_t>(Clamp(baseR * mult + (t.kind == 1 ? 14.0f : 0.0f), 16.0f, 250.0f));
+                    uint8_t cg = static_cast<uint8_t>(Clamp(baseG * mult + (t.kind == 1 ? 16.0f : 0.0f), 18.0f, 252.0f));
+                    uint8_t cb = static_cast<uint8_t>(Clamp(baseB * mult + (t.kind == 1 ? 20.0f : 0.0f), 22.0f, 255.0f));
+                    D3DCOLOR col = UI::RGBA(cr, cg, cb, 255);
+
+                    bldVerts.push_back({ t.x0 * 0.1f, t.y0 * 0.1f, t.z0 * 0.1f * heightScale, col });
+                    bldVerts.push_back({ t.x1 * 0.1f, t.y1 * 0.1f, t.z1 * 0.1f * heightScale, col });
+                    bldVerts.push_back({ t.x2 * 0.1f, t.y2 * 0.1f, t.z2 * 0.1f * heightScale, col });
+                }
+            }
+            if (!bldVerts.empty()) {
+                DrawTris3DAs2D(gfx, vp, vpX, vpY, vpW, vpH, bldVerts, true);
+            }
+        } else if (dataLoaded && heightScale > 0.04f) {
             float maxCullDist = focusDist * 2.55f + 550.0f;
             float maxCullDist2 = maxCullDist * maxCullDist;
 
@@ -1131,46 +1311,66 @@ public:
         }
         prevKeyEsc = keyEsc;
 
-        // TAB flips cleanly between MAP (0) and SETTINGS (1)!
+        // TAB cycles cleanly between MAP (0) -> SETTINGS (1) -> NIKO (2) -> MAP (0)!
         bool keyTab = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
         if (keyTab && !prevKeyTab) {
-            activeMenuPage = (activeMenuPage == 0) ? 1 : 0;
+            activeMenuPage = (activeMenuPage + 1) % 3;
             draggingPan = false;
             draggingOrbit = false;
             if (activeMenuPage == 1) settingsMenu.SyncEdges();
+            if (activeMenuPage == 2) nikoOrbitYaw = 0.0f;
         }
         prevKeyTab = keyTab;
 
-        // Check top header clicks for MAP / SETTINGS tab switching
+        // Check top header clicks for NIKO | MAP | SETTINGS tab switching
         float s = uiScale * (sh / 1080.0f);
         bool lmb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         bool rmb = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
         float topBarH = 60.0f * s;
         if (lmb && !prevLmb && cursorY <= topBarH) {
             float centerX = sw * 0.5f;
-            if (cursorX >= centerX - 135.0f * s && cursorX < centerX - 5.0f * s) {
-                activeMenuPage = 0;
+            if (cursorX >= centerX - 185.0f * s && cursorX < centerX - 65.0f * s) {
+                activeMenuPage = 2; // NIKO
                 draggingPan = false;
-            } else if (cursorX >= centerX + 5.0f * s && cursorX <= centerX + 150.0f * s) {
-                activeMenuPage = 1;
+                nikoOrbitYaw = 0.0f;
+            } else if (cursorX >= centerX - 65.0f * s && cursorX < centerX + 55.0f * s) {
+                activeMenuPage = 0; // MAP
+                draggingPan = false;
+            } else if (cursorX >= centerX + 55.0f * s && cursorX <= centerX + 200.0f * s) {
+                activeMenuPage = 1; // SETTINGS
                 draggingPan = false;
                 settingsMenu.SyncEdges();
             }
         }
 
-        // When on SETTINGS page, only move cursor (settingsMenu handles clicks & keys in Render!)
-        if (activeMenuPage == 1) {
-            cursorX = Clamp(cursorX + mouseDx * 1.15f, 4.0f, sw - 4.0f);
-            cursorY = Clamp(cursorY + mouseDy * 1.15f, 4.0f, sh - 4.0f);
+        // When on SETTINGS (1) or NIKO (2) page, handle cursor + optional mouse-drag orbit & V view toggle!
+        if (activeMenuPage == 1 || activeMenuPage == 2) {
+            if (activeMenuPage == 2) {
+                bool keyV = (GetAsyncKeyState('V') & 0x8000) != 0;
+                if (keyV && !prevKeyV) {
+                    nikoDetailView = !nikoDetailView;
+                }
+                prevKeyV = keyV;
+                float targetEase = nikoDetailView ? 1.0f : 0.0f;
+                nikoDetailEase += (targetEase - nikoDetailEase) * (1.0f - std::exp(-10.0f * dt));
+            }
+            if (activeMenuPage == 2 && (lmb || rmb) && cursorY > topBarH) {
+                nikoOrbitYaw += mouseDx * 0.35f;
+            } else {
+                cursorX = Clamp(cursorX + mouseDx * 1.15f, 4.0f, sw - 4.0f);
+                cursorY = Clamp(cursorY + mouseDy * 1.15f, 4.0f, sh - 4.0f);
+            }
             prevLmb = lmb;
             prevRmb = rmb;
             return true;
         }
 
+        // V key ALWAYS switches to 2D View (never forces 3D when zoomed out — zoom in to enter 3D smoothly!)
         bool keyV = (GetAsyncKeyState('V') & 0x8000) != 0;
         if (keyV && !prevKeyV) {
-            is2DView = !is2DView;
-            targetCamPitch = is2DView ? 88.5f : 44.0f;
+            is2DView = true;
+            targetCamPitch = 88.5f;
+            targetCamYaw   = 0.0f;
         }
         prevKeyV = keyV;
 
@@ -1297,6 +1497,10 @@ public:
         if (std::fabs(mouseDz) > 0.1f) {
             float factor = (mouseDz > 0.0f) ? 0.86f : 1.16f;
             targetCamDist = Clamp(targetCamDist * factor, 180.0f, 4600.0f);
+            // Zooming in close smoothly unlocks 2D view so zooming in glides into 3D!
+            if (mouseDz > 0.0f && targetCamDist < 1400.0f) {
+                is2DView = false;
+            }
         }
 
         float panSpeed = camDist * 0.95f * dt;
@@ -1325,6 +1529,19 @@ public:
         targetCamX = Clamp(targetCamX, worldMinX + 200.0f, worldMaxX - 200.0f);
         targetCamY = Clamp(targetCamY, worldMinY + 200.0f, worldMaxY - 200.0f);
 
+        // Smooth Zoom-Driven 2D <-> 3D Pitch Transition (never renders whole city in 3D when zoomed out!)
+        // Zoomed in (<= 650m): full 3D (44 deg). Zoomed out (>= 1550m): flat 2D top-down (88.5 deg, 0 3D meshes)!
+        if (is2DView) {
+            targetCamPitch = 88.5f;
+        } else if (!draggingOrbit) {
+            float zt = Clamp((targetCamDist - 650.0f) / (1550.0f - 650.0f), 0.0f, 1.0f);
+            float st = zt * zt * (3.0f - 2.0f * zt);
+            targetCamPitch = 44.0f + (88.5f - 44.0f) * st;
+            if (zt > 0.85f) {
+                targetCamYaw += (0.0f - targetCamYaw) * Clamp(dt * 4.0f, 0.0f, 1.0f);
+            }
+        }
+
         float k = 1.0f - std::exp(-12.0f * dt);
         camX     += (targetCamX - camX) * k;
         camY     += (targetCamY - camY) * k;
@@ -1338,6 +1555,96 @@ public:
     // =========================================================================
     // FULL-SCREEN INTERACTIVE 3D WORLD MAP + MOD SETTINGS MENU (THEMED!)
     // =========================================================================
+    // Render Niko's REAL textured 3D character mesh directly inside the UI with 3-point studio lighting & hardware Z-buffer!
+    // detailEase = 0.0 (centered overview) -> 1.0 (zoomed-in close-up shifted to the left for right-side stats table!)
+    void RenderNiko3DStudio(UI::Renderer& gfx, float sw, float sh, float yawDeg, float detailEase) {
+        if (!nikoMeshLoaded || !gfx.device) return;
+        IDirect3DDevice9* dev = gfx.device;
+        dev->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+
+        float e = Clamp(detailEase, 0.0f, 1.0f);
+        float rad = (yawDeg + e * 16.0f) * (UI::kPi / 180.0f);
+        float cY = std::cos(rad), sY = std::sin(rad);
+        float camDist = 2.05f + (1.38f - 2.05f) * e;
+        float tgtZ    = 0.36f + (0.50f - 0.36f) * e;
+        float screenShiftX = -0.21f * sw * e; // Smoothly shifts Niko to the left when zoomed in!
+        Mat4 vMat = MatLookAtMap(0.0f, -camDist, tgtZ + 0.04f, 0.0f, 0.0f, tgtZ, 0.0f, 0.0f, 1.0f);
+        Mat4 pMat = MatPerspectiveFovLH(34.0f * (UI::kPi / 180.0f), sw / std::max(sh, 1.0f), 0.1f, 20.0f);
+        Mat4 vp   = MatMul(vMat, pMat);
+
+        // 3-point studio lighting (warm front-left key, soft right fill, crisp top-back rim)
+        const float kLx = -0.52f, kLy = -0.76f, kLz = 0.39f;
+        const float rLx =  0.55f, rLy =  0.65f, rLz = 0.52f;
+
+        static std::vector<UI::TexVertex2D> outTris;
+        dev->SetRenderState(D3DRS_ZENABLE, TRUE);
+        dev->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+        dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+        dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+        dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+        dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+
+        for (int pi = 0; pi < 6; ++pi) {
+            const auto& verts = nikoParts[pi];
+            if (verts.size() < 3) continue;
+            const UI::CachedTexture* tex = gfx.LoadImagePNG(nikoTexPaths[pi]);
+            if (tex && tex->tex) gfx.SetTextureMode(tex->tex);
+            else gfx.SetColorMode();
+
+            outTris.clear();
+            outTris.reserve(verts.size());
+            const size_t n = (verts.size() / 3) * 3;
+            for (size_t i = 0; i < n; i += 3) {
+                UI::TexVertex2D tri[3];
+                bool ok = true;
+                for (int k = 0; k < 3; ++k) {
+                    const auto& sv = verts[i + k];
+                    // Rotate Niko around Z axis by user orbit yaw (default 0 = facing camera front!)
+                    float rx = sv.x * cY - sv.y * sY;
+                    float ry = sv.x * sY + sv.y * cY;
+                    float rz = sv.z;
+                    float rnx = sv.nx * cY - sv.ny * sY;
+                    float rny = sv.nx * sY + sv.ny * cY;
+                    float rnz = sv.nz;
+
+                    float cx = rx * vp.m[0][0] + ry * vp.m[1][0] + rz * vp.m[2][0] + vp.m[3][0];
+                    float cy = rx * vp.m[0][1] + ry * vp.m[1][1] + rz * vp.m[2][1] + vp.m[3][1];
+                    float cz = rx * vp.m[0][2] + ry * vp.m[1][2] + rz * vp.m[2][2] + vp.m[3][2];
+                    float cw = rx * vp.m[0][3] + ry * vp.m[1][3] + rz * vp.m[2][3] + vp.m[3][3];
+                    if (cw <= 0.1f) { ok = false; break; }
+
+                    float invW = 1.0f / cw;
+                    float sx = (cx * invW * 0.5f + 0.5f) * sw + screenShiftX - 0.5f;
+                    float sy = (0.5f - cy * invW * 0.5f) * sh - 0.5f;
+                    float sz = Clamp(cz * invW, 0.0001f, 0.9999f);
+
+                    float key = std::max(0.0f, rnx * kLx + rny * kLy + rnz * kLz);
+                    float rim = std::max(0.0f, rnx * rLx + rny * rLy + rnz * rLz);
+                    float lit = Clamp(0.46f + 0.54f * key + 0.22f * rim, 0.34f, 1.0f);
+                    uint8_t cr = static_cast<uint8_t>(Clamp(lit * 255.0f, 0.0f, 255.0f));
+                    uint8_t cg = static_cast<uint8_t>(Clamp(lit * 252.0f, 0.0f, 255.0f));
+                    uint8_t cb = static_cast<uint8_t>(Clamp(lit * 255.0f, 0.0f, 255.0f));
+                    tri[k] = { sx, sy, sz, invW, UI::RGBA(cr, cg, cb, 255), sv.u, sv.v };
+                }
+                if (ok) {
+                    outTris.push_back(tri[0]);
+                    outTris.push_back(tri[1]);
+                    outTris.push_back(tri[2]);
+                }
+            }
+            if (outTris.size() >= 3) {
+                dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(outTris.size() / 3), outTris.data(), sizeof(UI::TexVertex2D));
+            }
+        }
+        dev->SetRenderState(D3DRS_ZENABLE, FALSE);
+        dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    }
+
     void Render(UI::Renderer& gfx, HudConfig& cfg, float dt, float mouseDz,
                 float playerX, float playerY, float playerHeadingDeg,
                 bool hasWaypoint, float wpX, float wpY,
@@ -1346,7 +1653,10 @@ public:
                 uint32_t wantedLevel, bool showCopBlips, float wantedCenterX, float wantedCenterY, float wantedRadius,
                 const std::vector<PoliceBlip3D>& copUnits, float animSec,
                 const std::string& clockText,
-                const std::string& playerZone) {
+                const std::string& playerZone,
+                D3DCOLOR gpsThemeCol,
+                int32_t playerCash = 0, float healthNorm = 1.0f, float armorNorm = 0.0f,
+                float staminaNorm = 1.0f, float focusNorm = 1.0f, bool isDayTime = false) {
         if (!isOpen || !gfx.device) return;
 
         float sw = gfx.screenW;
@@ -1362,7 +1672,7 @@ public:
         const D3DCOLOR kGta4White  = th.textMain;
         const D3DCOLOR kGta4Muted  = th.textMuted;
 
-        auto drawTopBarAndCursor = [&](bool onSettings) {
+        auto drawTopBarAndCursor = [&](int pageIdx) {
             float barH = 60.0f * s;
             gfx.DrawGradientRectV(0.0f, 0.0f, sw, barH, th.bgTop, th.panel);
             gfx.DrawRect(0.0f, barH - 1.2f * s, sw, 1.2f * s, kGta4Border);
@@ -1371,55 +1681,259 @@ public:
                 gfx.DrawText(clockText, 22.0f * s, 18.0f * s, UI::FontStyle::CoolveticaBold, 20.0f * s, kGta4White, UI::Align::Left, true);
             }
 
-            float centerX = sw * 0.5f;
-            float mapTabCx = centerX - 66.0f * s;
-            float setTabCx = centerX + 74.0f * s;
+            float centerX  = sw * 0.5f;
+            float nikoTabCx = centerX - 122.0f * s;
+            float mapTabCx  = centerX - 6.0f * s;
+            float setTabCx  = centerX + 124.0f * s;
 
             // Left of tabs: LIBERTY CITY
-            gfx.DrawText("LIBERTY CITY", centerX - 154.0f * s, 16.0f * s, UI::FontStyle::BebasCaps, 25.0f * s, kGta4Muted, UI::Align::Right, false);
+            gfx.DrawText("LIBERTY CITY", centerX - 210.0f * s, 16.0f * s, UI::FontStyle::BebasCaps, 24.0f * s, kGta4Muted, UI::Align::Right, false);
 
-            // Clickable MAP Tab
+            // Clickable NIKO Tab (page 2)
+            gfx.DrawText("NIKO", nikoTabCx, 13.0f * s, UI::FontStyle::BebasCaps, 30.0f * s,
+                         (pageIdx == 2) ? kGta4Gold : kGta4Muted, UI::Align::Center, false);
+            if (pageIdx == 2) gfx.DrawRect(nikoTabCx - 34.0f * s, barH - 3.0f * s, 68.0f * s, 3.0f * s, kGta4Gold);
+
+            // Clickable MAP Tab (page 0)
             gfx.DrawText("MAP", mapTabCx, 13.0f * s, UI::FontStyle::BebasCaps, 30.0f * s,
-                         onSettings ? kGta4Muted : kGta4Gold, UI::Align::Center, false);
-            if (!onSettings) gfx.DrawRect(mapTabCx - 30.0f * s, barH - 3.0f * s, 60.0f * s, 3.0f * s, kGta4Gold);
+                         (pageIdx == 0) ? kGta4Gold : kGta4Muted, UI::Align::Center, false);
+            if (pageIdx == 0) gfx.DrawRect(mapTabCx - 30.0f * s, barH - 3.0f * s, 60.0f * s, 3.0f * s, kGta4Gold);
 
-            // Clickable SETTINGS Tab
+            // Clickable SETTINGS Tab (page 1)
             gfx.DrawText("SETTINGS", setTabCx, 13.0f * s, UI::FontStyle::BebasCaps, 30.0f * s,
-                         onSettings ? kGta4Gold : kGta4Muted, UI::Align::Center, false);
-            if (onSettings) gfx.DrawRect(setTabCx - 48.0f * s, barH - 3.0f * s, 96.0f * s, 3.0f * s, kGta4Gold);
+                         (pageIdx == 1) ? kGta4Gold : kGta4Muted, UI::Align::Center, false);
+            if (pageIdx == 1) gfx.DrawRect(setTabCx - 48.0f * s, barH - 3.0f * s, 96.0f * s, 3.0f * s, kGta4Gold);
 
             // Right of tabs: District Name
             if (!playerZone.empty()) {
-                gfx.DrawText(playerZone, centerX + 166.0f * s, 16.0f * s, UI::FontStyle::BebasCaps, 25.0f * s, kGta4Muted, UI::Align::Left, false);
+                gfx.DrawText(playerZone, centerX + 216.0f * s, 16.0f * s, UI::FontStyle::BebasCaps, 24.0f * s, kGta4Muted, UI::Align::Left, false);
             }
 
             // Right edge hint
-            if (onSettings) {
+            if (pageIdx == 1) {
+                gfx.DrawText("TAB  ->  NIKO", sw - 24.0f * s, 20.0f * s,
+                             UI::FontStyle::CoolveticaBold, 14.5f * s, kGta4Gold, UI::Align::Right, false);
+            } else if (pageIdx == 2) {
                 gfx.DrawText("TAB  ->  MAP", sw - 24.0f * s, 20.0f * s,
                              UI::FontStyle::CoolveticaBold, 14.5f * s, kGta4Gold, UI::Align::Right, false);
             } else {
                 static const char* kCatNames[7] = { "ALL MARKERS", "MISSIONS", "GAS STATIONS", "VEHICLES & REPAIR", "GUN SHOPS", "SAFEHOUSES & SHOPS", "LEISURE & SERVICES" };
-                gfx.DrawText(std::string(kCatNames[static_cast<int>(activeCategory)]) + "   •   TAB SETTINGS", sw - 24.0f * s, 20.0f * s,
+                gfx.DrawText(std::string(kCatNames[static_cast<int>(activeCategory)]) + "   •   TAB NEXT", sw - 24.0f * s, 20.0f * s,
                              UI::FontStyle::CoolveticaBold, 14.5f * s, kGta4Muted, UI::Align::Right, false);
             }
 
-            // Crisp Vector Mouse Cursor
+            // Cursor: 4-gap segmented ring cursor on the 3D World Map, sleek pointer arrow on Settings / Niko tab!
             float cx = cursorX, cy = cursorY;
-            float cs = 17.0f * s;
-            gfx.DrawTriangle(cx + 1.5f, cy + 1.5f, cx + 1.5f, cy + cs + 1.5f, cx + cs * 0.72f + 1.5f, cy + cs * 0.72f + 1.5f, UI::RGBA(0, 0, 0, 140));
-            gfx.DrawTriangle(cx - 1.0f, cy - 1.0f, cx - 1.0f, cy + cs + 1.5f, cx + cs * 0.76f + 1.0f, cy + cs * 0.74f + 1.0f, UI::RGBA(14, 16, 20, 245));
-            gfx.DrawTriangle(cx + 0.5f, cy + 1.0f, cx + 0.5f, cy + cs - 1.5f, cx + cs * 0.66f, cy + cs * 0.68f, kGta4White);
+            if (pageIdx == 0) {
+                float innerR = 12.0f * s;
+                float outerR = 14.8f * s;
+                const float kCenters[4] = { 0.0f, 90.0f, 180.0f, 270.0f };
+                for (int k = 0; k < 4; ++k) {
+                    float startD = kCenters[k] - 27.0f;
+                    gfx.DrawRingArc(cx, cy, innerR - 1.3f * s, outerR + 1.3f * s, startD - 2.0f, 58.0f, UI::RGBA(8, 12, 16, 220), 14);
+                    gfx.DrawRingArc(cx, cy, innerR, outerR, startD, 54.0f, gpsThemeCol, 14);
+                }
+                gfx.DrawCircle(cx, cy, 3.0f * s, UI::RGBA(8, 12, 16, 235), 12);
+                gfx.DrawCircle(cx, cy, 1.8f * s, kGta4White, 12);
+            } else {
+                float cs = 17.0f * s;
+                gfx.DrawTriangle(cx + 1.5f, cy + 1.5f, cx + 1.5f, cy + cs + 1.5f, cx + cs * 0.72f + 1.5f, cy + cs * 0.72f + 1.5f, UI::RGBA(0, 0, 0, 140));
+                gfx.DrawTriangle(cx - 1.0f, cy - 1.0f, cx - 1.0f, cy + cs + 1.5f, cx + cs * 0.76f + 1.0f, cy + cs * 0.74f + 1.0f, UI::RGBA(14, 16, 20, 245));
+                gfx.DrawTriangle(cx + 0.5f, cy + 1.0f, cx + 0.5f, cy + cs - 1.5f, cx + cs * 0.66f, cy + cs * 0.68f, kGta4White);
+            }
         };
 
-        // If on SETTINGS page, render the GTA 6-style Settings Menu + Top Bar + Cursor!
+        // Page 1: GTA 6-style Settings Menu!
         if (activeMenuPage == 1) {
             settingsMenu.UpdateAndRender(gfx, cfg, dt, cursorX, cursorY, mouseDz);
-            drawTopBarAndCursor(true);
+            drawTopBarAndCursor(1);
             return;
         }
 
-        // 1) Deep Themed Liberty City Harbor Backdrop
-        gfx.DrawRect(0.0f, 0.0f, sw, sh, th.mapWater);
+        // Page 2: GTA 6 Character Screen — Plain Theme Studio + 3D Niko + Smooth [V] Overview <-> Detailed Profile Toggle!
+        if (activeMenuPage == 2) {
+            // 1) Plain Theme-Colored Studio Gradient Backdrop + Subtle Studio Spotlight
+            gfx.DrawGradientRectV(0.0f, 0.0f, sw, sh, th.bgTop, th.bgBot);
+            D3DCOLOR spotInner = UI::WithAlpha(th.accent, 0.14f);
+            D3DCOLOR spotOuter = UI::WithAlpha(th.accent, 0.0f);
+            gfx.DrawGradientRectV(0.0f, sh * 0.12f, sw, sh * 0.45f, spotOuter, spotInner);
+            gfx.DrawGradientRectV(0.0f, sh * 0.57f, sw, sh * 0.43f, spotInner, spotOuter);
+
+            // 2) Render Real 3D Niko Bellic (smoothly zooms in & shifts left in Detail View!)
+            RenderNiko3DStudio(gfx, sw, sh, nikoOrbitYaw, nikoDetailEase);
+
+            int hpPct   = static_cast<int>(std::round(healthNorm * 100.0f));
+            int stamCap = 100 + static_cast<int>(std::round(cfg.permStaminaBonus * 100.0f));
+            int focCap  = 100 + static_cast<int>(std::round(cfg.permFocusBonus * 100.0f));
+            int stamPct = static_cast<int>(std::round(staminaNorm * static_cast<float>(stamCap)));
+            int focPct  = static_cast<int>(std::round(focusNorm * static_cast<float>(focCap)));
+            int stamLv  = 1 + static_cast<int>(std::round(cfg.permStaminaBonus * 10.0f));
+            int focLv   = 1 + static_cast<int>(std::round(cfg.permFocusBonus * 10.0f));
+
+            char rawCash[32]{};
+            std::snprintf(rawCash, sizeof(rawCash), "%d", std::abs(playerCash));
+            std::string digits(rawCash), formatted;
+            int len = static_cast<int>(digits.size());
+            for (int i = 0; i < len; ++i) {
+                if (i > 0 && ((len - i) % 3) == 0) formatted.push_back(',');
+                formatted.push_back(digits[i]);
+            }
+            std::string cashStr = (playerCash < 0 ? "-$" : "$") + formatted;
+
+            // 3A) Overview Mode UI (fades out cleanly as Niko zooms to the left!)
+            float ovA = Clamp(1.0f - nikoDetailEase * 1.4f, 0.0f, 1.0f);
+            if (ovA > 0.02f) {
+                gfx.DrawText("NIKO", sw * 0.135f, sh * 0.445f, UI::FontStyle::BebasCaps, 66.0f * s,
+                             UI::RGBA(252, 254, 255, static_cast<uint8_t>(250 * ovA)), UI::Align::Center, true);
+                gfx.DrawText("BELLIC", sw * 0.865f, sh * 0.445f, UI::FontStyle::BebasCaps, 66.0f * s,
+                             UI::RGBA(252, 254, 255, static_cast<uint8_t>(250 * ovA)), UI::Align::Center, true);
+
+                char hpBuf[16]{}, stBuf[16]{}, foBuf[16]{};
+                std::snprintf(hpBuf, sizeof(hpBuf), "%d%%", hpPct);
+                std::snprintf(stBuf, sizeof(stBuf), "%d%%", stamPct);
+                std::snprintf(foBuf, sizeof(foBuf), "%d%%", focPct);
+
+                struct PillStat { int kind; std::string text; D3DCOLOR col; };
+                PillStat stats[4] = {
+                    { 0, hpBuf,   UI::RGBA(238, 126, 178, 255) },
+                    { 1, stBuf,   UI::RGBA(74, 232, 212, 255)  },
+                    { 2, foBuf,   UI::RGBA(186, 138, 252, 255) },
+                    { 3, cashStr, UI::RGBA(94, 234, 142, 255)  }
+                };
+
+                float fs      = 24.0f * s;
+                float icoR    = 11.5f * s;
+                float gapIco  = 8.0f * s;
+                float padX    = 18.0f * s;
+                float divGap  = 22.0f * s;
+                float totalW  = padX * 2.0f;
+                float widths[4]{};
+                for (int i = 0; i < 4; ++i) {
+                    widths[i] = icoR * 2.0f + gapIco + gfx.MeasureTextWidth(stats[i].text, UI::FontStyle::BebasCaps, fs);
+                    totalW += widths[i];
+                    if (i < 3) totalW += divGap;
+                }
+
+                float pillH = 44.0f * s;
+                float pillX = sw * 0.5f - totalW * 0.5f;
+                float pillY = sh - 74.0f * s;
+                gfx.DrawRoundedRect(pillX, pillY, totalW, pillH, 6.0f * s, UI::RGBA(18, 20, 28, static_cast<uint8_t>(224 * ovA)), 8);
+                gfx.DrawRoundedRectOutline(pillX, pillY, totalW, pillH, 6.0f * s, UI::RGBA(255, 255, 255, static_cast<uint8_t>(36 * ovA)), 1.0f * s, 8);
+
+                float curX = pillX + padX;
+                float midY = pillY + pillH * 0.5f;
+                for (int i = 0; i < 4; ++i) {
+                    float cxI = curX + icoR;
+                    D3DCOLOR sc = UI::WithAlpha(stats[i].col, ovA);
+                    if (stats[i].kind == 0) {
+                        gfx.DrawHeartIcon(cxI, midY + 0.5f * s, icoR * 1.45f, sc);
+                    } else if (stats[i].kind == 1) {
+                        gfx.DrawCircle(cxI, midY, icoR, sc, 18);
+                        gfx.DrawBoltIcon(cxI, midY, icoR * 1.15f, UI::RGBA(14, 18, 24, static_cast<uint8_t>(255 * ovA)));
+                    } else if (stats[i].kind == 2) {
+                        gfx.DrawCircle(cxI, midY, icoR, sc, 18);
+                        gfx.DrawEyeIcon(cxI, midY, icoR * 1.25f, UI::RGBA(14, 18, 24, static_cast<uint8_t>(255 * ovA)));
+                    } else {
+                        gfx.DrawCircle(cxI, midY, icoR, UI::RGBA(26, 36, 30, static_cast<uint8_t>(235 * ovA)), 18);
+                        gfx.DrawWalletIcon(cxI, midY, icoR * 1.15f, sc, UI::RGBA(26, 36, 30, static_cast<uint8_t>(235 * ovA)));
+                    }
+                    gfx.DrawText(stats[i].text, curX + icoR * 2.0f + gapIco, midY - fs * 0.50f,
+                                 UI::FontStyle::BebasCaps, fs, UI::RGBA(252, 254, 255, static_cast<uint8_t>(255 * ovA)), UI::Align::Left, false);
+                    curX += widths[i];
+                    if (i < 3) {
+                        float dx = curX + divGap * 0.5f;
+                        gfx.DrawRect(dx - 0.6f * s, pillY + 11.0f * s, 1.2f * s, pillH - 22.0f * s, UI::RGBA(255, 255, 255, static_cast<uint8_t>(62 * ovA)));
+                        curX += divGap;
+                    }
+                }
+            }
+
+            // 3B) Detailed Profile View (exact match to GTA 6 "JASON DUVAL" right-side hairline stat table!)
+            float detA = Clamp((nikoDetailEase - 0.25f) / 0.75f, 0.0f, 1.0f);
+            if (detA > 0.02f) {
+                float tblX = sw * 0.60f;
+                float tblW = sw * 0.34f;
+                float curY = 178.0f * s;
+
+                gfx.DrawText("NIKO BELLIC", tblX, curY, UI::FontStyle::BebasCaps, 32.0f * s,
+                             UI::WithAlpha(kGta4White, detA), UI::Align::Left, true);
+                curY += 38.0f * s;
+                gfx.DrawRect(tblX, curY, tblW, 2.0f * s, UI::WithAlpha(kGta4Gold, 0.85f * detA));
+                curY += 14.0f * s;
+
+                char stamVal[32]{}, focVal[32]{}, hpVal[24]{}, mealStam[24]{}, mealFoc[24]{};
+                std::snprintf(hpVal, sizeof(hpVal), "%d%%", hpPct);
+                std::snprintf(stamVal, sizeof(stamVal), "%d%%  (LVL %d/11)", stamPct, stamLv);
+                std::snprintf(focVal, sizeof(focVal), "%d%%  (LVL %d/11)", focPct, focLv);
+                std::snprintf(mealStam, sizeof(mealStam), "%d / 5 MEALS", cfg.mealsTowardsStamina);
+                std::snprintf(mealFoc, sizeof(mealFoc), "%d / 5 MEALS", cfg.mealsTowardsFocus);
+
+                const char* crimProf = (playerCash >= 50000) ? "KINGPIN" : ((playerCash >= 10000) ? "HARDENED" : "VETERAN");
+                const char* nutrition = (cfg.permStaminaBonus >= 0.4f || cfg.permFocusBonus >= 0.4f) ? "PEAK CONDITION" : "WELL FED";
+
+                struct ProfRow { const char* label; std::string val; int iconKind; D3DCOLOR iconCol; };
+                ProfRow rows[10] = {
+                    { "CRIMINAL PROFILE", crimProf,                                     -1, 0 },
+                    { "POCKET CASH",      cashStr,                                       3, UI::RGBA(94, 234, 142, 255)  },
+                    { "DISTRICT",         playerZone.empty() ? "LIBERTY CITY" : playerZone, -1, 0 },
+                    { "HEIGHT",           "6 FT 0 IN",                                  -1, 0 },
+                    { "WEIGHT",           "185 LB",                                     -1, 0 },
+                    { "NUTRITION",        nutrition,                                    -1, 0 },
+                    { "HEALTH",           hpVal,                                         0, UI::RGBA(238, 126, 178, 255) },
+                    { "STAMINA",          stamVal,                                       1, UI::RGBA(74, 232, 212, 255)  },
+                    { "FOCUS",            focVal,                                        2, UI::RGBA(186, 138, 252, 255) },
+                    { "NEXT BOOST",       std::string("STAM ") + mealStam + "  •  FOC " + mealFoc, -1, 0 }
+                };
+
+                float rowH = 44.0f * s;
+                float rFs  = 21.0f * s;
+                for (int i = 0; i < 10; ++i) {
+                    float midY = curY + rowH * 0.5f;
+                    gfx.DrawText(rows[i].label, tblX, midY - rFs * 0.50f, UI::FontStyle::BebasCaps, rFs,
+                                 UI::WithAlpha(kGta4Muted, detA), UI::Align::Left, false);
+
+                    float valRightX = tblX + tblW;
+                    if (rows[i].iconKind >= 0) {
+                        float ir = 10.5f * s;
+                        float cxI = valRightX - ir;
+                        D3DCOLOR sc = UI::WithAlpha(rows[i].iconCol, detA);
+                        if (rows[i].iconKind == 0) {
+                            gfx.DrawHeartIcon(cxI, midY + 0.5f * s, ir * 1.4f, sc);
+                        } else if (rows[i].iconKind == 1) {
+                            gfx.DrawCircle(cxI, midY, ir, sc, 16);
+                            gfx.DrawBoltIcon(cxI, midY, ir * 1.15f, UI::RGBA(14, 18, 24, static_cast<uint8_t>(255 * detA)));
+                        } else if (rows[i].iconKind == 2) {
+                            gfx.DrawCircle(cxI, midY, ir, sc, 16);
+                            gfx.DrawEyeIcon(cxI, midY, ir * 1.25f, UI::RGBA(14, 18, 24, static_cast<uint8_t>(255 * detA)));
+                        } else {
+                            gfx.DrawCircle(cxI, midY, ir, UI::RGBA(26, 36, 30, static_cast<uint8_t>(235 * detA)), 16);
+                            gfx.DrawWalletIcon(cxI, midY, ir * 1.15f, sc, UI::RGBA(26, 36, 30, static_cast<uint8_t>(235 * detA)));
+                        }
+                        valRightX -= (ir * 2.0f + 9.0f * s);
+                    }
+                    gfx.DrawText(rows[i].val, valRightX, midY - rFs * 0.50f, UI::FontStyle::BebasCaps, rFs,
+                                 UI::WithAlpha(kGta4White, detA), UI::Align::Right, false);
+
+                    curY += rowH;
+                    if (i < 9) {
+                        gfx.DrawRect(tblX, curY, tblW, 1.0f, UI::RGBA(255, 255, 255, static_cast<uint8_t>(38 * detA)));
+                    }
+                }
+            }
+
+            // Bottom-Right View Mode Toggle + EXIT hints
+            gfx.DrawText(nikoDetailView ? "OVERVIEW   [V]      EXIT   [ESC]" : "PROFILE   [V]      EXIT   [ESC]",
+                         sw - 28.0f * s, sh - 52.0f * s,
+                         UI::FontStyle::BebasCaps, 20.0f * s, kGta4White, UI::Align::Right, true);
+            drawTopBarAndCursor(2);
+            return;
+        }
+
+        // 1) Liberty City Harbor Backdrop (Auto Day/Night Light <-> Dark Mode just like the minimap!)
+        const bool useLightMap = cfg.worldMapLightMode || (cfg.enableRadarDayNight && isDayTime);
+        const bool mapDark = !useLightMap;
+        D3DCOLOR waterCol = mapDark ? th.mapWater : UI::RGBA(106, 195, 210, 255);
+        gfx.DrawRect(0.0f, 0.0f, sw, sh, waterCol);
 
         // 2) Compute 3D Camera Matrices (East = Right, North = Up!)
         float pitchRad = camPitch * (UI::kPi / 180.0f);
@@ -1440,13 +1954,13 @@ public:
         projMat = MatPerspectiveFovLH(44.0f * (UI::kPi / 180.0f), sw / std::max(sh, 1.0f), 12.0f, 16000.0f);
         vpMat   = MatMul(viewMat, projMat);
 
-        float gpsW = Clamp(850.0f / std::max(camDist, 180.0f) * 3.8f * s, 2.5f * s, 8.0f * s);
-        // Solid opaque borderless GTA 6 / Apple Maps 3D buildings (drawEdges=false, bldAlpha=255!)
-        Render3DTerrainAndBuildings(gfx, true, 0.0f, 0.0f, sw, sh,
+        float gpsW = Clamp(960.0f / std::max(camDist, 180.0f) * 4.8f * s, 3.8f * s, 11.0f * s);
+        // Solid opaque borderless GTA 6 / Apple Maps 3D buildings + wide glowing themed GPS route!
+        Render3DTerrainAndBuildings(gfx, mapDark, 0.0f, 0.0f, sw, sh,
                                     viewMat, projMat, vpMat,
                                     eyeX, eyeY, eyeZ,
                                     camX, camY, camDist, camPitch,
-                                    2200, false, 1.0f, 255, true, gpsRoute, gpsW, kGta4Gold, &th);
+                                    2200, false, 1.0f, 255, true, gpsRoute, gpsW, gpsThemeCol, mapDark ? &th : nullptr);
 
         // 2b) Flashing LCPD Wanted Search Radius & Live Police Units on 3D World Map!
         if (wantedLevel > 0 && wantedRadius > 10.0f) {
@@ -1545,14 +2059,26 @@ public:
             DrawMarkerGlyph(gfx, m, sx, sy2, icoSz, iconCol, bgCol, 15.0f * s);
         }
 
-        // 4) Active Waypoint Pin (GTA IV Gold/Amber Pin!)
+        // 4) Active Waypoint (4-gap segmented ring in active minimap theme color!)
         if (hasWaypoint) {
             float wx, wy;
-            if (ProjectWorldToScreen(wpX, wpY, 12.0f * heightScale, sw, sh, wx, wy)) {
-                float r = 13.5f * s;
-                gfx.DrawCircle(wx, wy + r * 0.55f, r * 0.85f, UI::RGBA(228, 178, 66, 75), 18);
-                gfx.DrawPinIcon(wx, wy - r * 0.2f, r * 2.2f, kGta4Gold);
-                gfx.DrawCircle(wx, wy - r * 0.45f, r * 0.34f, UI::RGBA(16, 18, 22, 255), 12);
+            if (ProjectWorldToScreen(wpX, wpY, 16.0f * heightScale, sw, sh, wx, wy)) {
+                float innerR = 16.5f * s;
+                float outerR = 20.0f * s;
+                const float kCenters[4] = { 0.0f, 90.0f, 180.0f, 270.0f };
+                for (int k = 0; k < 4; ++k) {
+                    float startD = kCenters[k] - 27.0f;
+                    gfx.DrawRingArc(wx, wy, innerR - 1.5f * s, outerR + 1.5f * s, startD - 2.0f, 58.0f, UI::RGBA(8, 12, 16, 220), 14);
+                    gfx.DrawRingArc(wx, wy, innerR, outerR, startD, 54.0f, gpsThemeCol, 14);
+                }
+                bool overMarker = false;
+                for (const auto& m : markers) {
+                    if (std::hypot(m.x - wpX, m.y - wpY) < 28.0f) { overMarker = true; break; }
+                }
+                if (!overMarker) {
+                    gfx.DrawCircle(wx, wy, 5.2f * s, UI::RGBA(8, 12, 16, 235), 14);
+                    gfx.DrawCircle(wx, wy, 3.6f * s, gpsThemeCol, 14);
+                }
             }
         }
 
@@ -1733,7 +2259,7 @@ public:
             const HintItem hints[6] = {
                 { "SETTINGS",      "TAB" },
                 { "RECENTER",      "C" },
-                { is2DView ? "3D VIEW" : "2D VIEW", "V" },
+                { "2D VIEW",       "V" },
                 { "SET WAYPOINT",  "SPACE" },
                 { "CLEAR GPS",     "X" },
                 { "EXIT",          "M / ESC" }
@@ -1758,8 +2284,8 @@ public:
                          24.0f * s, sh - 34.0f * s, UI::FontStyle::Coolvetica, 13.5f * s, kGta4Muted, UI::Align::Left, true);
         }
 
-        // 9) Shared Top Bar + Crisp Vector Mouse Cursor (with clickable 3D MAP | SETTINGS tabs!)
-        drawTopBarAndCursor(false);
+        // 9) Shared Top Bar + Crisp Vector Mouse Cursor (with clickable NIKO | MAP | SETTINGS tabs!)
+        drawTopBarAndCursor(0);
     }
 
     // =========================================================================
@@ -1772,15 +2298,22 @@ public:
                          const std::vector<GpsPoint2D>& gpsRoute,
                          const std::vector<MapMarker>& markers,
                          uint32_t wantedLevel, bool showCopBlips, float wantedCenterX, float wantedCenterY, float wantedRadius,
-                         const std::vector<PoliceBlip3D>& copUnits, float animSec) {
+                         const std::vector<PoliceBlip3D>& copUnits, float animSec, D3DCOLOR gpsThemeCol) {
         IDirect3DDevice9* dev = gfx.device;
         if (!dev || radW < 20.0f || radH < 20.0f) return;
 
-        // Lazily create lightweight 512x384 RenderTarget (0.75 MB VRAM, released cleanly in OnLostDevice!)
+        // Lazily create lightweight 768x512 RenderTarget + matching DepthStencil (released cleanly in OnLostDevice!)
         if (!miniRT) {
             if (FAILED(dev->CreateTexture(kMiniRtW, kMiniRtH, 1, D3DUSAGE_RENDERTARGET,
                                           D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &miniRT, nullptr)) || !miniRT) {
                 return;
+            }
+        }
+        if (!miniDS) {
+            if (FAILED(dev->CreateDepthStencilSurface(kMiniRtW, kMiniRtH, D3DFMT_D24S8,
+                                                      D3DMULTISAMPLE_NONE, 0, TRUE, &miniDS, nullptr))) {
+                dev->CreateDepthStencilSurface(kMiniRtW, kMiniRtH, D3DFMT_D16,
+                                               D3DMULTISAMPLE_NONE, 0, TRUE, &miniDS, nullptr);
             }
         }
 
@@ -1794,9 +2327,8 @@ public:
         D3DVIEWPORT9 oldVp{};
         dev->GetViewport(&oldVp);
 
-        // CRITICAL D3D9 FIX: Unbind GTA IV's full-screen DepthStencil surface BEFORE binding 512x384 miniRT!
-        // Leaving a mismatched DepthStencil bound while switching RenderTargets causes driver/ENB/DXVK crashes!
-        dev->SetDepthStencilSurface(nullptr);
+        // Bind matching 768x512 DepthStencil for hardware Z-buffered 3D city mesh!
+        dev->SetDepthStencilSurface(miniDS);
 
         // Render entire 3D Minimap cleanly into miniRT (512x384)!
         if (SUCCEEDED(dev->SetRenderTarget(0, rtSurf))) {
@@ -1811,18 +2343,18 @@ public:
             D3DCOLOR oceanCol = isDark ? UI::RGBA(13, 21, 30, 255) : UI::RGBA(122, 184, 198, 255);
             gfx.DrawRect(0.0f, 0.0f, rwF, rhF, oceanCol);
 
-            // 2) Camera aligned to GTA IV's minimap heading at 58-66 deg navigation angle
+            // 2) Camera aligned to GTA IV's minimap heading at dramatic 44-52 deg 3D navigation angle & tighter zoom!
             //    Supports BOTH Left-Alt expanded minimap AND 'T' key radar zoom-out!
             float yawRad    = camHeadingDeg * (UI::kPi / 180.0f);
-            float basePitch = isExpanded ? 64.0f : 58.0f;
-            float pitchDeg  = basePitch + (66.0f - basePitch) * zoomOutEase;
+            float basePitch = isExpanded ? 52.0f : 44.0f;
+            float pitchDeg  = basePitch + (62.0f - basePitch) * zoomOutEase;
             float pitchRad  = pitchDeg * (UI::kPi / 180.0f);
-            float speedZoom = Clamp(speedMs * 2.4f, 0.0f, 95.0f);
-            float baseDist  = (isExpanded ? 330.0f : 185.0f) + speedZoom;
-            float dist      = baseDist + zoomOutEase * 240.0f;
+            float speedZoom = Clamp(speedMs * 2.0f, 0.0f, 75.0f);
+            float baseDist  = (isExpanded ? 245.0f : 132.0f) + speedZoom;
+            float dist      = baseDist + zoomOutEase * 220.0f;
 
             float sy = std::sin(yawRad), cy = std::cos(yawRad);
-            float lookAhead = dist * 0.22f;
+            float lookAhead = dist * 0.26f;
             float tgtX = playerX + sy * lookAhead;
             float tgtY = playerY + cy * lookAhead;
 
@@ -1835,12 +2367,12 @@ public:
             Mat4 mProj = MatPerspectiveFovLH(44.0f * (UI::kPi / 180.0f), radW / std::max(1.0f, radH), 8.0f, 6000.0f);
             Mat4 mVp   = MatMul(mView, mProj);
 
-            // SOLID opaque borderless 3D buildings (drawEdges=false, bldAlpha=255!) + crisp X-Ray GPS Route ON TOP!
-            D3DCOLOR gpsCol = isDark ? UI::RGBA(252, 206, 44, 255) : UI::RGBA(238, 164, 18, 255);
+            // SOLID opaque borderless 3D buildings + crisp wider themed GPS Route ON TOP!
+            D3DCOLOR gpsCol = gpsThemeCol;
             Render3DTerrainAndBuildings(gfx, isDark, 0.0f, 0.0f, rwF, rhF,
                                         mView, mProj, mVp,
                                         eX, eY, eZ, tgtX, tgtY, dist, pitchDeg,
-                                        340, false, 0.54f, 255, true, gpsRoute, isExpanded ? 7.0f : 6.4f, gpsCol,
+                                        340, false, 0.78f, 255, true, gpsRoute, isExpanded ? 14.5f : 13.0f, gpsCol,
                                         nullptr, true, playerX, playerY);
 
             // 2b) Flashing LCPD Wanted Search Radius & Live Police Cars / Helicopters on 3D Minimap!
@@ -1954,22 +2486,31 @@ public:
                 DrawMarkerGlyph(gfx, m, sx, sy2, isz, fg, bg, 14.0f * rtScale);
             }
 
-            // 4) Active Waypoint (bright yellow blip + pin, clamps to minimap edge when far!)
+            // 4) Active Waypoint (GTA 6 style 4-gap segmented ring — shown BOTH up close AND when far on the edge!)
             if (hasWaypoint) {
                 float wx = 0.0f, wy = 0.0f;
                 bool wpClamped = false;
                 projectOrClampEdge(wpX, wpY, 8.0f, wx, wy, wpClamped);
-                D3DCOLOR wpYellow = UI::RGBA(252, 206, 44, 255);
+                float innerR = (wpClamped ? 9.5f : 13.5f) * rtScale;
+                float outerR = (wpClamped ? 12.2f : 16.5f) * rtScale;
+                const float kCenters[4] = { 0.0f, 90.0f, 180.0f, 270.0f };
+                for (int k = 0; k < 4; ++k) {
+                    float startD = kCenters[k] - 27.0f;
+                    gfx.DrawRingArc(wx, wy, innerR - 1.4f * rtScale, outerR + 1.4f * rtScale, startD - 2.0f, 58.0f, UI::RGBA(8, 12, 16, 215), 14);
+                    gfx.DrawRingArc(wx, wy, innerR, outerR, startD, 54.0f, gpsThemeCol, 14);
+                }
                 if (wpClamped) {
-                    float wr = 7.4f * rtScale;
-                    gfx.DrawCircle(wx, wy, wr + 2.2f * rtScale, UI::RGBA(10, 12, 16, 240), 16);
-                    gfx.DrawCircle(wx, wy, wr, wpYellow, 16);
-                    gfx.DrawCircle(wx, wy, wr * 0.36f, UI::RGBA(14, 16, 20, 240), 12);
+                    gfx.DrawCircle(wx, wy, 4.2f * rtScale, UI::RGBA(10, 12, 16, 235), 14);
+                    gfx.DrawCircle(wx, wy, 2.8f * rtScale, gpsThemeCol, 14);
                 } else {
-                    gfx.DrawCircle(wx, wy, 10.5f * rtScale, UI::WithAlpha(wpYellow, 0.35f), 16);
-                    gfx.DrawCircle(wx, wy, 6.2f * rtScale, UI::RGBA(10, 12, 16, 235), 16);
-                    gfx.DrawCircle(wx, wy, 4.4f * rtScale, wpYellow, 16);
-                    gfx.DrawPinIcon(wx, wy - 8.5f * rtScale, 21.0f * rtScale, wpYellow);
+                    bool overMarker = false;
+                    for (const auto& m : markers) {
+                        if (std::hypot(m.x - wpX, m.y - wpY) < 28.0f) { overMarker = true; break; }
+                    }
+                    if (!overMarker) {
+                        gfx.DrawCircle(wx, wy, 5.4f * rtScale, UI::RGBA(10, 12, 16, 235), 16);
+                        gfx.DrawCircle(wx, wy, 3.8f * rtScale, gpsThemeCol, 16);
+                    }
                 }
             }
 

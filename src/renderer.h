@@ -298,6 +298,24 @@ public:
         device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(Vertex2D));
     }
 
+    // Silky-smooth GPU radial-elliptical spotlight dome rising above baseY (zero banding/pixelation!)
+    void DrawEllipticalTopGlow(float cx, float baseY, float rx, float ry, D3DCOLOR centerCol, int segments = 48) {
+        if (rx <= 0.5f || ry <= 0.5f) return;
+        if (segments < 12) segments = 12;
+        if (segments > 64) segments = 64;
+        D3DCOLOR edgeCol = centerCol & 0x00FFFFFFu; // Same RGB, 0 alpha for clean hardware-interpolated fade
+        vbuf.clear();
+        vbuf.push_back({ cx - 0.5f, baseY - 0.5f, 0.0f, 1.0f, centerCol });
+        for (int i = 0; i <= segments; ++i) {
+            float ang = kPi * (1.0f - static_cast<float>(i) / static_cast<float>(segments)); // PI -> 0
+            float px  = cx + std::cos(ang) * rx - 0.5f;
+            float py  = baseY - std::sin(ang) * ry - 0.5f;
+            vbuf.push_back({ px, py, 0.0f, 1.0f, edgeCol });
+        }
+        SetColorMode();
+        device->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, segments, vbuf.data(), sizeof(Vertex2D));
+    }
+
     // Real-time D3D9 GPU Frosted-Glass Blur of the live game frame (zero dimming!)
     // Captures backbuffer via hardware bilinear downsample + 3 ping-pong 4-tap Kawase passes.
     void DrawBackdropBlur(float alpha) {

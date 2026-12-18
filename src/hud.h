@@ -697,6 +697,150 @@ public:
     }
 
     // v11: GTA 6 UI Micro-Polish (Cash Notifications, Kill Flash, NPC Target Prompt, HUD Pulse)
+    struct LiveRadioEntry {
+        int32_t     gameIdx;
+        std::string icon;
+        std::string name;
+        uint32_t    bgTop;
+        uint32_t    bgBot;
+    };
+    std::vector<LiveRadioEntry> radioStationsCache;
+    std::atomic<bool>           radioStationsReady{ false };
+    struct SrwTryGuard {
+        SRWLOCK& lock;
+        bool     locked = false;
+        explicit SrwTryGuard(SRWLOCK& l) : lock(l) { locked = (TryAcquireSRWLockExclusive(&lock) != 0); }
+        ~SrwTryGuard() { if (locked) ReleaseSRWLockExclusive(&lock); }
+    };
+    using GetWepTypeFromModelIdxFn = int32_t (__cdecl*)(int32_t modelIdx);
+    struct GroundPickupItem {
+        int32_t    idx      = -1;
+        GTA4::Vec3 pos      = { 0, 0, 0 };
+        uint32_t   weaponId = 0;    // 1..46 for weapons, 0 for cash
+        bool       isCash   = false;
+    };
+    uint8_t*                 pPickupsArray            = nullptr;
+    GetWepTypeFromModelIdxFn fnGetWepTypeFromModelIdx = nullptr;
+    const int32_t*           pMoneyModelIdx1          = nullptr;
+    const int32_t*           pMoneyModelIdx2          = nullptr;
+    std::atomic<int32_t>     approvedPickupIdx{ -1 };
+    std::atomic<uint64_t>    approvedPickupExpireMs{ 0 };
+    bool                     pickupEPrevDown = false;
+
+    // GTA 6 Food Outlet Counter Menu state (Burger Shot, Cluckin' Bell, 69th St Diner, Superstar Cafe, etc.)
+    struct FoodMenuItem {
+        const char* name;
+        int32_t     price;
+        int32_t     healHp;     // HP to restore (out of 100 playable HP; 200 max in GTA IV)
+        bool        permStam;   // Permanently increases max Stamina capacity & regen!
+        bool        permFocus;  // Permanently increases max Focus capacity & regen!
+    };
+    int                   nearFoodOutletBrand = -1; // -1=none, 0=BurgerShot, 1=CluckinBell, 2=Diner/Cafe
+    GTA4::Vec3            nearFoodOutletPos   = { 0, 0, 0 };
+    uint64_t              foodTooltipActiveTick = 0;
+    int                   foodTooltipBrand      = 0;
+    int                   foodMenuIdx         = 0;
+    bool                  foodUpPrevDown      = false;
+    bool                  foodDnPrevDown      = false;
+    bool                  foodEPrevDown       = false;
+    int                   outletMealsServed   = 0;
+    GTA4::Vec3            lastOutletPos       = { 0, 0, 0 };
+    std::atomic<int32_t>  pendingFoodCost{ 0 };
+    std::atomic<int32_t>  pendingFoodHeal{ 0 };
+    std::atomic<bool>     nikoScreenAtomic{ false };
+    uint32_t              nikoCamHandle       = 0;
+    bool                  nikoCamActive       = false;
+
+    bool IsFoodMenuOpen() const { return nearFoodOutletBrand >= 0; }
+
+    // Live 2D radar waypoint blip screen pixel captured directly from hkDrawRadarBlipSprite's live D3D9 viewport!
+    float                    capturedWpPxX    = 0.0f;
+    float                    capturedWpPxY    = 0.0f;
+    uint64_t                 lastWpBlipTick   = 0;
+    uint64_t                 mapGpsCalcUntilMs = 0;
+
+    void OnCaptureWaypointBlipScreenPx(float sx, float sy) {
+        capturedWpPxX  = sx;
+        capturedWpPxY  = sy;
+        lastWpBlipTick = renderTick;
+    }
+
+    D3DCOLOR GetMinimapAccentColor() const {
+        if (cfg.mapThemePreset == 0) return UI::RGBA(68, 242, 206, 255);  // Exact bright mint-aqua (#44F2CE) for GTA IV!
+        if (cfg.mapThemePreset == 2) return UI::RGBA(246, 138, 192, 255); // Iconic Leonida Pink (#F68AC0) for GTA VI!
+        return GetGtaTheme(cfg.mapThemePreset).accent;
+    }
+
+    D3DCOLOR GetMinimapNavPanelColor() const {
+        if (cfg.mapThemePreset == 0) return UI::RGBA(37, 39, 43, 242);    // Exact sleek charcoal (#25272B) for GTA IV!
+        if (cfg.mapThemePreset == 2) return UI::RGBA(32, 34, 54, 242);    // Deep Leonida Indigo (#202236) for GTA VI!
+        return UI::WithAlpha(GetGtaTheme(cfg.mapThemePreset).panel, 0.94f);
+    }
+
+    void SetPickupSystemPtrs(uint8_t* arr, const void* fnWep, const int32_t* m1, const int32_t* m2) {
+        pPickupsArray            = arr;
+        fnGetWepTypeFromModelIdx = reinterpret_cast<GetWepTypeFromModelIdxFn>(fnWep);
+        pMoneyModelIdx1          = m1;
+        pMoneyModelIdx2          = m2;
+    }
+
+    void ApprovePickupIdx(int32_t idx) {
+        approvedPickupExpireMs.store(GetTickCount64() + 400ULL, std::memory_order_release);
+        approvedPickupIdx.store(idx, std::memory_order_release);
+    }
+
+    bool IsPickupApproved(int32_t idx) const {
+        if (idx < 0) return false;
+        if (approvedPickupIdx.load(std::memory_order_acquire) != idx) return false;
+        return GetTickCount64() <= approvedPickupExpireMs.load(std::memory_order_acquire);
+    }
+
+    void ClearApprovedPickup() {
+        approvedPickupIdx.store(-1, std::memory_order_release);
+    }
+
+    bool FindClosestGroundPickupSEH(const GTA4::Vec3& playerPos, GroundPickupItem& outBest) const {
+        outBest = {};
+        if (!pPickupsArray) return false;
+        __try {
+            float bestD = 3.6f;
+            for (int32_t i = 0; i < 1500; ++i) {
+                const uint8_t* pb = pPickupsArray + i * 0x50;
+                uint8_t pType = pb[0x44];
+                if (pType == 0) continue;
+                void* pObj = *reinterpret_cast<void* const*>(pb + 0x04);
+                if (!pObj) continue;
+
+                float px = *reinterpret_cast<const float*>(pb + 0x18);
+                float py = *reinterpret_cast<const float*>(pb + 0x1C);
+                float pz = *reinterpret_cast<const float*>(pb + 0x20);
+                float dz = std::fabs(pz - playerPos.z);
+                if (dz > 2.2f) continue;
+                float dx = px - playerPos.x;
+                float dy = py - playerPos.y;
+                float d  = std::sqrt(dx * dx + dy * dy);
+                if (d >= bestD) continue;
+
+                int16_t modelIdx = *reinterpret_cast<const int16_t*>(pb + 0x40);
+                bool isCash = (pMoneyModelIdx1 && modelIdx == *pMoneyModelIdx1) ||
+                              (pMoneyModelIdx2 && modelIdx == *pMoneyModelIdx2);
+                int32_t wid = (!isCash && fnGetWepTypeFromModelIdx) ? fnGetWepTypeFromModelIdx(modelIdx) : -1;
+                bool isWep  = (wid >= 1 && wid <= 46);
+                if (!isCash && !isWep) continue;
+
+                bestD            = d;
+                outBest.idx      = i;
+                outBest.pos      = { px, py, pz };
+                outBest.weaponId = isWep ? static_cast<uint32_t>(wid) : 0u;
+                outBest.isCash   = isCash;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            outBest = {};
+            return false;
+        }
+        return outBest.idx >= 0;
+    }
+    SRWLOCK                     feedLock = SRWLOCK_INIT;
     std::vector<CashDeltaPopup> cashDeltas;
     bool        pickupTrackInit    = false;
     float       pickupPollAccum    = 0.0f;
@@ -862,6 +1006,20 @@ public:
                 state.compassBlips = worldMapCompassBlips;
                 renderMapVersion   = curVer;
                 mapDataLock.clear(std::memory_order_release);
+            }
+        }
+        // While 3D World Map is open, read live CGpsSlot[2] directly in raw memory so newly selected routes appear instantly!
+        if (worldMap.isOpen && pGpsSlots) {
+            std::vector<GTA4::Vec3> nodes;
+            std::vector<uint8_t> nodeInfo;
+            bool hasRoute = ReadGpsSlotSEH(1, nodes, nodeInfo);
+            if (!hasRoute) hasRoute = ReadGpsSlotSEH(0, nodes, nodeInfo);
+            if (hasRoute && nodes.size() >= 2) {
+                renderMapGps.clear();
+                renderMapGps.reserve(nodes.size());
+                for (const auto& pt : nodes) renderMapGps.push_back({ pt.x, pt.y });
+            } else if (!renderMapHasWp) {
+                renderMapGps.clear();
             }
         }
         for (auto& cb : state.compassBlips) {
@@ -1754,6 +1912,8 @@ public:
                    float dur = 3.2f, FeedIconKind icon = FeedIconKind::None) {
         if (rawMsg.empty()) return;
         std::string msg = NormalizeAlertCase(rawMsg);
+        SrwTryGuard lk(feedLock);
+        if (!lk.locked) return;
         // Deduplicate identical back-to-back alerts
         if (!cashDeltas.empty() && cashDeltas.back().icon == icon && cashDeltas.back().text == msg) {
             cashDeltas.back().timer    = dur;
@@ -1985,7 +2145,58 @@ public:
         flushWord();
     }
 
+    bool TryInterceptFoodTooltip(const uint16_t* rawWide) {
+        char buf[600]{};
+        if (!CopyWideTooltipSEH(rawWide, buf, sizeof(buf))) return false;
+        std::string low;
+        low.reserve(std::strlen(buf));
+        for (const char* q = buf; *q; ++q) {
+            if (*q == '~') {
+                const char* endT = q + 1;
+                while (*endT && *endT != '~') ++endT;
+                if (*endT == '~') { q = endT; continue; }
+            }
+            char c = *q;
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            low.push_back(c);
+        }
+        bool hasBuy = (low.find("buy") != std::string::npos || low.find("order") != std::string::npos || low.find("eat") != std::string::npos);
+        bool isFoodPrompt = hasBuy && (
+            (low.find("bleeder")  != std::string::npos) ||
+            (low.find("cluck")    != std::string::npos) ||
+            (low.find("fowl")     != std::string::npos) ||
+            (low.find("burger")   != std::string::npos) ||
+            (low.find("stopper")  != std::string::npos) ||
+            (low.find("hot dog")  != std::string::npos) ||
+            (low.find("hotdog")   != std::string::npos) ||
+            (low.find("sandwich") != std::string::npos) ||
+            (low.find("meal")     != std::string::npos) ||
+            (low.find("coffee")   != std::string::npos) ||
+            (low.find("soda")     != std::string::npos) ||
+            (low.find("drink")    != std::string::npos) ||
+            (low.find("kebab")    != std::string::npos) ||
+            (low.find("gyro")     != std::string::npos) ||
+            (low.find("nut")      != std::string::npos) ||
+            (low.find("pretzel")  != std::string::npos) ||
+            (low.find("food")     != std::string::npos));
+        if (isFoodPrompt) {
+            foodTooltipActiveTick = renderTick;
+            // Check Cluckin' Bell FIRST because "Fowl Burger" contains "burger"!
+            if (low.find("cluck") != std::string::npos || low.find("fowl") != std::string::npos ||
+                low.find("chicken") != std::string::npos || low.find("wing") != std::string::npos) {
+                foodTooltipBrand = 1; // Cluckin' Bell
+            } else if (low.find("bleeder") != std::string::npos || low.find("burger") != std::string::npos || low.find("stopper") != std::string::npos) {
+                foodTooltipBrand = 0; // Burger Shot
+            } else {
+                foodTooltipBrand = 2; // Diner / Cafe / Street Vendor
+            }
+            return true;
+        }
+        return false;
+    }
+
     bool OnCaptureHelpTooltip(const uint16_t* rawWide) {
+        if (TryInterceptFoodTooltip(rawWide)) return true;
         char buf[600]{};
         if (!CopyWideTooltipSEH(rawWide, buf, sizeof(buf))) return false;
         if (liveTooltipRaw != buf) {
@@ -3297,13 +3508,16 @@ public:
             if (cfg.showCashDeltas) {
                 int32_t diff = cash - lastCash;
                 if (diff != 0) {
-                    if (cashDeltas.size() >= 7) cashDeltas.erase(cashDeltas.begin());
-                    CashDeltaPopup p{};
-                    p.delta    = diff;
-                    p.timer    = 2.8f;
-                    p.duration = 2.8f;
-                    p.icon     = FeedIconKind::Wallet;
-                    cashDeltas.push_back(std::move(p));
+                    SrwTryGuard lk(feedLock);
+                    if (lk.locked) {
+                        if (cashDeltas.size() >= 7) cashDeltas.erase(cashDeltas.begin());
+                        CashDeltaPopup p{};
+                        p.delta    = diff;
+                        p.timer    = 2.8f;
+                        p.duration = 2.8f;
+                        p.icon     = FeedIconKind::Wallet;
+                        cashDeltas.push_back(std::move(p));
+                    }
                 }
             }
         }
@@ -3399,12 +3613,15 @@ public:
             float footSpeed = std::sqrt(dx * dx + dy * dy) / dt;
             bool sprintKey = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 || (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
             if (footSpeed > 4.2f && footSpeed < 16.0f && sprintKey) {
-                state.staminaNorm = Clamp01(state.staminaNorm - dt * 0.12f);
+                float drainDiv = 1.0f + cfg.permStaminaBonus;
+                state.staminaNorm = Clamp01(state.staminaNorm - (dt * 0.12f) / drainDiv);
             } else {
-                state.staminaNorm = Clamp01(state.staminaNorm + dt * 0.18f);
+                float regenMul = 1.0f + cfg.permStaminaBonus * 0.65f;
+                state.staminaNorm = Clamp01(state.staminaNorm + dt * 0.18f * regenMul);
             }
         } else if (state.inVehicle) {
-            state.staminaNorm = Clamp01(state.staminaNorm + dt * 0.25f);
+            float regenMul = 1.0f + cfg.permStaminaBonus * 0.65f;
+            state.staminaNorm = Clamp01(state.staminaNorm + dt * 0.25f * regenMul);
         }
         prevPos = state.pos;
         hasPrevPos = true;
@@ -3414,44 +3631,14 @@ public:
             natives.InvokeVoid(natives.getCurrentCharWeapon, ped, &wep);
             state.weaponId = wep;
             QueryAccurateAmmoUnsafe(ped, wep, state.ammoTotal, state.ammoClip);
-        }
-
-        // Track Weapon & Ammo Pickups cleanly (~2 Hz) -> GTA 6 right-side plain-text feed!
-        pickupPollAccum += dt;
-        if (pickupPollAccum >= 0.50f && natives.hasCharGotWeapon) {
-            pickupPollAccum = 0.0f;
-            static const uint32_t kTrackWeps[] = {
-                1, 2, 3, 4, 5, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
-                21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33
-            };
-            bool curOwned[48]{};
-            uint32_t curAmmo[48]{};
-            for (uint32_t w : kTrackWeps) {
-                if (natives.Invoke<uint32_t>(natives.hasCharGotWeapon, ped, w) != 0) {
-                    curOwned[w] = true;
-                    uint32_t am = 0;
-                    if (!IsMeleeWeapon(w) && natives.getAmmoInCharWeapon) {
-                        natives.InvokeVoid(natives.getAmmoInCharWeapon, ped, w, &am);
-                    }
-                    curAmmo[w] = am;
+            // Zero-overhead ammo pickup alert on equipped weapon (zero extra native calls!)
+            if (wep > 0 && wep < 48 && wep != 46 && !IsMeleeWeapon(wep)) {
+                if (pickupOwned[wep] && state.ammoTotal > pickupAmmo[wep]) {
+                    ShowToast(GetAmmoPickupLabel(wep), UI::RGBA(248, 250, 255, 255), 2.8f, FeedIconKind::None);
                 }
+                pickupOwned[wep] = true;
+                pickupAmmo[wep]  = state.ammoTotal;
             }
-            if (pickupTrackInit) {
-                for (uint32_t w : kTrackWeps) {
-                    if (!curOwned[w]) continue;
-                    if (!pickupOwned[w]) {
-                        ShowToast("+ Picked up " + ToNiceTitleCase(GetWeaponName(w)),
-                            UI::RGBA(248, 250, 255, 255), 3.0f, FeedIconKind::None);
-                    } else if (!IsMeleeWeapon(w) && curAmmo[w] > pickupAmmo[w]) {
-                        ShowToast(GetAmmoPickupLabel(w),
-                            UI::RGBA(248, 250, 255, 255), 2.8f, FeedIconKind::None);
-                    }
-                }
-            } else {
-                pickupTrackInit = true;
-            }
-            std::memcpy(pickupOwned, curOwned, sizeof(curOwned));
-            std::memcpy(pickupAmmo,  curAmmo,  sizeof(curAmmo));
         }
 
         state.hasWaypoint = false;
@@ -3822,13 +4009,15 @@ public:
         if (focusActive) {
             focusTimer = 4.5f;
             if (focusInCombat) {
-                focusNorm = std::max(0.0f, focusNorm - cfg.focusDrainRate * dt);
+                float fDrainDiv = 1.0f + cfg.permFocusBonus;
+                focusNorm = std::max(0.0f, focusNorm - (cfg.focusDrainRate * dt) / fDrainDiv);
                 if (focusNorm <= 0.005f) {
                     focusActive = false;
                 }
             }
         } else {
-            focusNorm = std::min(1.0f, focusNorm + cfg.focusRegenRate * dt);
+            float fRegenMul = 1.0f + cfg.permFocusBonus * 0.65f;
+            focusNorm = std::min(1.0f, focusNorm + cfg.focusRegenRate * fRegenMul * dt);
         }
 
         // Coordinate SET_TIME_SCALE cleanly with Weapon Wheel Slow-Mo!
@@ -4289,8 +4478,113 @@ public:
             photoCamActive = false;
         }
 
-        // 0b) Refresh police units & 3D World Map / Minimap / Compass blips SAFELY on the Real Script Thread!
+        // 0a2b) Drive Live 3D Niko Character Showcase Camera on the NIKO World Map tab!
+        bool wantNikoCam = nikoScreenAtomic.load(std::memory_order_relaxed) && !wantPhotoCam;
+        if (wantNikoCam) {
+            if (!nikoCamActive && natives.createCam && natives.setCamActive && natives.setCamPropagate && natives.activateScriptedCams) {
+                uint32_t cam = 0;
+                natives.InvokeVoid(natives.createCam, 14u, &cam);
+                if (cam != 0) {
+                    nikoCamHandle = cam;
+                    nikoCamActive = true;
+                    natives.InvokeVoid(natives.setCamActive, cam, 1u);
+                    natives.InvokeVoid(natives.setCamPropagate, cam, 1u);
+                    natives.InvokeVoid(natives.activateScriptedCams, 1u, 0u);
+                }
+            }
+            if (nikoCamActive && nikoCamHandle != 0) {
+                // Orbit 2.65m around Niko facing him directly (in GTA IV: heading 0 = North/+Y, 90 = West/-X)
+                float viewDeg = state.charHeadingDeg + worldMap.nikoOrbitYaw;
+                float viewRad = viewDeg * (UI::kPi / 180.0f);
+                float dist    = state.inVehicle ? 4.4f : 2.55f;
+                float camX    = state.pos.x - std::sin(viewRad) * dist;
+                float camY    = state.pos.y + std::cos(viewRad) * dist;
+                float camZ    = state.pos.z + (state.inVehicle ? 0.65f : 0.22f);
+                float lookYaw = NormalizeDeg(viewDeg + 180.0f);
+                if (natives.setCamPos) natives.InvokeVoid(natives.setCamPos, nikoCamHandle, camX, camY, camZ);
+                if (natives.setCamRot) natives.InvokeVoid(natives.setCamRot, nikoCamHandle, -4.0f, 0.0f, lookYaw);
+                if (natives.setCamFov) natives.InvokeVoid(natives.setCamFov, nikoCamHandle, 42.0f);
+            }
+        } else if (nikoCamActive) {
+            if (natives.activateScriptedCams) natives.InvokeVoid(natives.activateScriptedCams, 0u, 0u);
+            if (nikoCamHandle != 0) {
+                if (natives.setCamPropagate) natives.InvokeVoid(natives.setCamPropagate, nikoCamHandle, 0u);
+                if (natives.setCamActive)    natives.InvokeVoid(natives.setCamActive, nikoCamHandle, 0u);
+                if (natives.destroyCam)      natives.InvokeVoid(natives.destroyCam, nikoCamHandle);
+            }
+            nikoCamHandle = 0;
+            nikoCamActive = false;
+        }
+
+        // 0a3) Apply any queued GTA 6 Food Outlet purchase safely on the Real Script Thread!
+        int32_t fCost = pendingFoodCost.exchange(0, std::memory_order_relaxed);
+        int32_t fHeal = pendingFoodHeal.exchange(0, std::memory_order_relaxed);
+        if ((fCost > 0 || fHeal > 0) && natives.getPlayerId && natives.getPlayerChar) {
+            uint32_t pid = natives.Invoke<uint32_t>(natives.getPlayerId);
+            uint32_t ped = 0;
+            natives.InvokeVoid(natives.getPlayerChar, pid, &ped);
+            if (fCost > 0 && natives.addScore) {
+                natives.InvokeVoid(natives.addScore, pid, -fCost);
+            }
+            if (fHeal > 0 && ped != 0 && natives.getCharHealth && natives.setCharHealth) {
+                uint32_t curHp = 100;
+                natives.InvokeVoid(natives.getCharHealth, ped, &curHp);
+                uint32_t newHp = std::min<uint32_t>(200u, curHp + static_cast<uint32_t>(fHeal));
+                natives.InvokeVoid(natives.setCharHealth, ped, newHp);
+            }
+        }
+
+        // 0b) Refresh police units, pickups, radio list & 3D World Map blips SAFELY on the Real Script Thread!
         ++mapScriptTicks;
+
+        // Populate exact GTA IV radio station order ONCE on the real Script Thread (never on render thread!)
+        if (!radioStationsReady.load(std::memory_order_relaxed) && natives.getRadioName) {
+            struct RadioBrandStyle { const char* icon; uint32_t bgTop; uint32_t bgBot; };
+            static const RadioBrandStyle kBrands[] = {
+                { "vladivostok_col.png",        0x7A1624, 0x26080E },
+                { "beat_col.png",               0xC88A14, 0x281804 },
+                { "lrr_col.png",                0xB83214, 0x2E0B06 },
+                { "electrochoc_col.png",        0x2298C8, 0x3E1266 },
+                { "radiobroker_col.png",        0x1E6C74, 0x10222A },
+                { "thevibe_col.png",            0x9E2668, 0x2A0B24 },
+                { "k109_col.png",               0x7222A8, 0xC44882 },
+                { "fusion_col.png",             0xC46218, 0x243448 },
+                { "jnr_col.png",                0x1E5E8C, 0x122034 },
+                { "thejourney_col.png",         0x142A5E, 0x0A1026 },
+                { "lchc_col.png",               0x8C1218, 0x1A0608 },
+                { "vicecityfm_col.png",         0xE83E98, 0x28A6C8 },
+                { "theclassics_col.png",        0x8A1E28, 0x1C1E28 },
+                { "if99_col.png",               0xD47C18, 0x1E5840 },
+                { "tuffgong_col.png",           0x1C7A34, 0xB88C14 },
+                { "massiveb_col.png",           0xD09A12, 0x1A5222 },
+                { "sanjuan_col.png",            0xD8501A, 0x8A1E3E },
+                { "ramjamfm_col.png",           0x1C6E2E, 0x8E2418 },
+                { "selfactualizationfm_col.png",0x3A6EA8, 0x5E3888 },
+                { "independence_col.png",       0x244888, 0x7A1E2A },
+                { "integrity_col.png",          0x4E5A68, 0x1A2028 },
+                { "wktt_col.png",               0x982428, 0x1E2E52 },
+                { "plr_col.png",                0x2E6280, 0x162632 }
+            };
+            radioStationsCache.clear();
+            for (int32_t gi = 0; gi < 28; ++gi) {
+                const char* rName = natives.Invoke<const char*>(natives.getRadioName, gi);
+                if (!rName || !rName[0]) break;
+                if (_stricmp(rName, "OFF") == 0 || _stricmp(rName, "RADIO_OFF") == 0) continue;
+                std::string locSt;
+                if (natives.getStringFromTextFile) {
+                    const char* loc = natives.Invoke<const char*>(natives.getStringFromTextFile, rName);
+                    if (loc && loc[0] && std::strstr(loc, "NULL") == nullptr && std::strcmp(loc, rName) != 0) locSt = loc;
+                }
+                std::string disp, ic;
+                ResolveRadioMeta(rName, locSt, disp, ic);
+                uint32_t bt = 0x22262E, bb = 0x121418;
+                for (const auto& b : kBrands) { if (ic == b.icon) { bt = b.bgTop; bb = b.bgBot; break; } }
+                radioStationsCache.push_back({ gi, ic, disp, bt, bb });
+            }
+            radioStationsCache.push_back({ 255, "", "RADIO OFF", 0x22262E, 0x121418 });
+            radioStationsReady.store(true, std::memory_order_release);
+        }
+
         if (state.wantedLevel > 0 && (mapScriptTicks % 20u) == 0u) {
             uint32_t pid = natives.getPlayerId ? natives.Invoke<uint32_t>(natives.getPlayerId) : 0;
             uint32_t ped = 0;
@@ -4357,6 +4651,8 @@ public:
         if (worldMap.pendingClearWaypoint) {
             worldMap.pendingClearWaypoint = false;
             clearAllWaypoints();
+            renderMapHasWp = false;
+            renderMapGps.clear();
             mapRefreshRequested.store(true, std::memory_order_relaxed);
             ShowToast("WAYPOINT CLEARED", UI::RGBA(200, 215, 228, 255), 2.2f);
         }
@@ -4373,8 +4669,13 @@ public:
                 customMapWpBlip = wp;
                 customMapWpX    = worldMap.pendingWpX;
                 customMapWpY    = worldMap.pendingWpY;
+                renderMapHasWp  = true;
+                renderMapWpX    = customMapWpX;
+                renderMapWpY    = customMapWpY;
+                // Briefly let CTimer advance at 5% speed for ~340ms so GTA IV's native CGps::Update computes the road route while the 3D map is open!
+                mapGpsCalcUntilMs = GetTickCount64() + 340ULL;
                 mapRefreshRequested.store(true, std::memory_order_relaxed);
-                ShowToast("GPS ROUTE SET", UI::RGBA(228, 178, 66, 255), 2.4f);
+                ShowToast("GPS ROUTE SET", GetMinimapAccentColor(), 2.4f);
             }
         }
 
@@ -4867,10 +5168,15 @@ public:
             if (it->timer <= 0.0f) it = damageArcs.erase(it);
             else ++it;
         }
-        for (auto it = cashDeltas.begin(); it != cashDeltas.end(); ) {
-            it->timer -= dt;
-            if (it->timer <= 0.0f) it = cashDeltas.erase(it);
-            else ++it;
+        {
+            SrwTryGuard lk(feedLock);
+            if (lk.locked) {
+                for (auto it = cashDeltas.begin(); it != cashDeltas.end(); ) {
+                    it->timer -= dt;
+                    if (it->timer <= 0.0f) it = cashDeltas.erase(it);
+                    else ++it;
+                }
+            }
         }
         if (hudPulseTimer > 0.0f) hudPulseTimer = std::max(0.0f, hudPulseTimer - dt);
         bool pulseOn = (hudPulseTimer > 0.0f);
@@ -5815,6 +6121,7 @@ public:
                 } else {
                     worldMap.Close();
                     mapActiveAtomic.store(false, std::memory_order_relaxed);
+                    nikoScreenAtomic.store(false, std::memory_order_relaxed);
                     if (mapSlowMoActive) { SetMapPausedSEH(false); mapSlowMoActive = false; }
                 }
             }
@@ -5824,11 +6131,21 @@ public:
             if (worldMap.isOpen) {
                 worldMap.Close();
                 mapActiveAtomic.store(false, std::memory_order_relaxed);
+                nikoScreenAtomic.store(false, std::memory_order_relaxed);
                 if (mapSlowMoActive) { SetMapPausedSEH(false); mapSlowMoActive = false; }
             }
         }
 
         if (worldMap.isOpen) {
+            // Briefly unfreeze time at 0.05x for ~340ms right after placing a waypoint so GTA IV's CGps::Update computes the real road route!
+            if (mapGpsCalcUntilMs > 0) {
+                if (GetTickCount64() < mapGpsCalcUntilMs) {
+                    SetTimeScaleSEH(0.05f);
+                } else {
+                    mapGpsCalcUntilMs = 0;
+                    if (mapSlowMoActive) SetMapPausedSEH(true);
+                }
+            }
             SnapshotWorldMapForRender();
             float mdx = static_cast<float>(mapMouseDX.exchange(0, std::memory_order_relaxed));
             float mdy = static_cast<float>(mapMouseDY.exchange(0, std::memory_order_relaxed));
@@ -5837,9 +6154,12 @@ public:
             float sh = gfx.screenH > 1.0f ? gfx.screenH : 1080.0f;
             if (!worldMap.UpdateInput(dt, sw, sh, cfg.uiScale, mdx, mdy, mdz, state.pos.x, state.pos.y, renderMapMarkers)) {
                 mapActiveAtomic.store(false, std::memory_order_relaxed);
+                nikoScreenAtomic.store(false, std::memory_order_relaxed);
+                mapGpsCalcUntilMs = 0;
                 escSwallowUntilMs.store(GetTickCount64() + 350, std::memory_order_relaxed);
                 if (mapSlowMoActive) { SetMapPausedSEH(false); mapSlowMoActive = false; }
             } else if (gfx.BeginFrame(dev)) {
+                nikoScreenAtomic.store(false, std::memory_order_relaxed);
                 char clkBuf[32]{};
                 if (cfg.clock24Hour) {
                     std::snprintf(clkBuf, sizeof(clkBuf), "%02d:%02d", state.clockHour, state.clockMin);
@@ -5856,7 +6176,9 @@ public:
                                 state.wantedLevel, !cfg.hardcoreNoCopBlips,
                                 wantedZoneCenterX, wantedZoneCenterY, GetWantedSearchRadius(),
                                 renderMapCops, elapsedSec,
-                                clkBuf, state.zoneName);
+                                clkBuf, state.zoneName, GetMinimapAccentColor(),
+                                state.cash, state.healthNorm, state.armorNorm, state.staminaNorm, focusNorm,
+                                radarDayFactor > 0.5f);
                 gfx.EndFrame();
                 return;
             }
@@ -5885,7 +6207,7 @@ public:
         if (cfg.showKillMarker && (killFlashTimer > 0.001f || armorBreakTimer > 0.001f) && !wheelOpen) DrawKillMarker(S);
 
         if (wheelAlpha > 0.01f) DrawWeaponWheelBackdrop(S);
-        else gfx.ReleaseBlurTargets();
+        else gfx.ReleaseBlurTargets(); // Free D3DPOOL_DEFAULT blur RTs immediately when wheel closes!
         if (healGlowTimer > 0.01f) DrawHealEdgeGlow(S);
         statusBarsBottomY = 26.0f * S;
         if (cfg.showStatusBars) DrawDynamicStatusBars(S);
@@ -5897,7 +6219,7 @@ public:
         if (cfg.showWantedStars || cfg.showWeaponTopRight) DrawTopRightCluster(S);
         if (cfg.showRadarOverlay && !wheelOpen) DrawAlignedRadarAndCards(S);
         if (!wheelOpen) DrawRefuelAndSwapPrompts(S);
-        if (!cashDeltas.empty() && !wheelOpen) DrawCashNotifications(S);
+        if (!wheelOpen) DrawCashNotifications(S);
         if (cfg.showNpcPrompt && npcPromptAlpha > 0.01f && !wheelOpen) DrawNpcInteractionPrompt(S);
         if (cfg.showCustomMission && missionTitleAlpha > 0.01f && !wheelOpen) DrawMissionTitle(S);
         if (cfg.showCustomSubtitles && subtitleAlpha > 0.01f && !wheelOpen) DrawCustomSubtitles(S);
@@ -6186,10 +6508,11 @@ private:
         }
 
         float curY = startY;
-        auto drawRow = [&](float fill, D3DCOLOR fillCol, float alpha, bool splitHalf, int iconType) {
+        auto drawRow = [&](float fill, D3DCOLOR fillCol, float alpha, bool splitHalf, int iconType, float widthScale = 1.0f) {
             if (alpha <= 0.01f) return;
             float y = curY;
             curY += rowGap * alpha;
+            float rowBarW = barW * widthScale;
 
             float iconCx = startX + iconSz * 0.5f;
             float iconCy = y + barH * 0.5f;
@@ -6209,27 +6532,38 @@ private:
                 gfx.DrawEyeIcon(iconCx, iconCy, iconSz * 1.1f, ic);
             }
 
-            gfx.DrawRect(barX, y, barW, barH, UI::RGBA(14, 18, 24, static_cast<uint8_t>(185 * alpha)));
+            gfx.DrawRect(barX, y, rowBarW, barH, UI::RGBA(14, 18, 24, static_cast<uint8_t>(185 * alpha)));
             float pad = std::max(1.5f, 1.5f * S);
-            float innerW = (barW - pad * 2.0f) * Clamp01(fill);
+            float innerW = (rowBarW - pad * 2.0f) * Clamp01(fill);
             if (innerW > 0.5f) {
                 gfx.DrawRect(barX + pad, y + pad, innerW, barH - pad * 2.0f, UI::WithAlpha(fillCol, alpha));
                 gfx.DrawRect(barX + pad, y + pad, innerW, std::max(1.0f, 2.0f * S), UI::RGBA(255, 255, 255, static_cast<uint8_t>(55 * alpha)));
             }
-            gfx.DrawRectOutline(barX, y, barW, barH, UI::RGBA(8, 10, 14, static_cast<uint8_t>(230 * alpha)), pad);
+            gfx.DrawRectOutline(barX, y, rowBarW, barH, UI::RGBA(8, 10, 14, static_cast<uint8_t>(230 * alpha)), pad);
+
+            // GTA 6 Base-100% Notch Indicator whenever Health / Stamina / Focus is permanently upgraded past 100%!
+            if (widthScale > 1.01f) {
+                float baseMarkX = barX + barW;
+                float notchW    = std::max(2.0f, 2.2f * S);
+                float notchH    = std::max(2.5f, barH * 0.34f);
+                D3DCOLOR notchCol = UI::RGBA(10, 12, 18, static_cast<uint8_t>(245 * alpha));
+                // Top & bottom crisp dark notches biting into the bar (leaving center connected, exact match to screenshot!)
+                gfx.DrawRect(baseMarkX - notchW * 0.5f, y, notchW, notchH, notchCol);
+                gfx.DrawRect(baseMarkX - notchW * 0.5f, y + barH - notchH, notchW, notchH, notchCol);
+            }
 
             if (splitHalf) {
-                float midX = barX + barW * 0.5f;
+                float midX = barX + rowBarW * 0.5f;
                 gfx.DrawRect(midX - 1.0f * S, y - 1.0f * S, 2.0f * S, barH + 2.0f * S, UI::RGBA(14, 18, 24, static_cast<uint8_t>(235 * alpha)));
                 gfx.DrawRect(midX - 0.5f * S, y - 2.0f * S, 1.0f * S, barH + 4.0f * S, UI::RGBA(255, 255, 255, static_cast<uint8_t>(210 * alpha)));
             }
         };
 
-        drawRow(animHealth,  colHealth,  healthAlpha,  true,  0);
-        drawRow(animStamina, colStamina, staminaAlpha, false, 1);
-        drawRow(animArmor,   colArmor,   armorAlpha,   false, 2);
+        drawRow(animHealth,  colHealth,  healthAlpha,  true,  0, 1.0f);
+        drawRow(animStamina, colStamina, staminaAlpha, false, 1, 1.0f + cfg.permStaminaBonus * 0.45f);
+        drawRow(animArmor,   colArmor,   armorAlpha,   false, 2, 1.0f);
         if (cfg.enableFocus) {
-            drawRow(animFocus, colFocus, focusAlpha, false, 3);
+            drawRow(animFocus, colFocus, focusAlpha, false, 3, 1.0f + cfg.permFocusBonus * 0.45f);
         }
         statusBarsBottomY = curY;
     }
@@ -6324,10 +6658,10 @@ private:
     void DrawCustomSubtitles(float S) {
         if (parsedSubtitleTokens.empty() || subtitleAlpha <= 0.01f) return;
         const float a       = subtitleAlpha;
-        const float fontSz  = 20.5f * S;
-        const float lineH   = 26.5f * S;
-        const float spW     = 5.6f * S;
-        const float maxLineW = gfx.screenW * 0.62f;
+        const float fontSz  = 17.5f * S;
+        const float lineH   = 22.5f * S;
+        const float spW     = 4.8f * S;
+        const float maxLineW = gfx.screenW * 0.44f;
 
         struct SubItem {
             const TooltipToken* tok = nullptr;
@@ -6708,78 +7042,10 @@ private:
     // =========================================================================
     void DrawRadioSwitcher(float S) {
         if (radioSwitchAlpha <= 0.01f) { radioCarouselInit = false; return; }
+        if (!radioStationsReady.load(std::memory_order_acquire) || radioStationsCache.empty()) return;
+        const auto& s_stations = radioStationsCache;
         const float a  = radioSwitchAlpha;
         const float cx = gfx.screenW * 0.5f;
-
-        struct RadioBrandStyle {
-            const char* icon;
-            uint32_t    bgTop;
-            uint32_t    bgBot;
-        };
-        static const RadioBrandStyle kBrands[] = {
-            { "vladivostok_col.png",        0x7A1624, 0x26080E },
-            { "beat_col.png",               0xC88A14, 0x281804 },
-            { "lrr_col.png",                0xB83214, 0x2E0B06 },
-            { "electrochoc_col.png",        0x2298C8, 0x3E1266 },
-            { "radiobroker_col.png",        0x1E6C74, 0x10222A },
-            { "thevibe_col.png",            0x9E2668, 0x2A0B24 },
-            { "k109_col.png",               0x7222A8, 0xC44882 },
-            { "fusion_col.png",             0xC46218, 0x243448 },
-            { "jnr_col.png",                0x1E5E8C, 0x122034 },
-            { "thejourney_col.png",         0x142A5E, 0x0A1026 },
-            { "lchc_col.png",               0x8C1218, 0x1A0608 },
-            { "vicecityfm_col.png",         0xE83E98, 0x28A6C8 },
-            { "theclassics_col.png",        0x8A1E28, 0x1C1E28 },
-            { "if99_col.png",               0xD47C18, 0x1E5840 },
-            { "tuffgong_col.png",           0x1C7A34, 0xB88C14 },
-            { "massiveb_col.png",           0xD09A12, 0x1A5222 },
-            { "sanjuan_col.png",            0xD8501A, 0x8A1E3E },
-            { "ramjamfm_col.png",           0x1C6E2E, 0x8E2418 },
-            { "selfactualizationfm_col.png",0x3A6EA8, 0x5E3888 },
-            { "independence_col.png",       0x244888, 0x7A1E2A },
-            { "integrity_col.png",          0x4E5A68, 0x1A2028 },
-            { "wktt_col.png",               0x982428, 0x1E2E52 },
-            { "plr_col.png",                0x2E6280, 0x162632 }
-        };
-
-        auto lookupBrand = [&](const std::string& ic, uint32_t& top, uint32_t& bot) {
-            top = 0x22262E; bot = 0x121418;
-            for (const auto& b : kBrands) {
-                if (ic == b.icon) { top = b.bgTop; bot = b.bgBot; return; }
-            }
-        };
-
-        // Build exact runtime station list in GTA IV's TRUE internal index order (0, 1, 2, ..., OFF)!
-        struct LiveRadioEntry {
-            int32_t     gameIdx;
-            std::string icon;
-            std::string name;
-            uint32_t    bgTop;
-            uint32_t    bgBot;
-        };
-        static std::vector<LiveRadioEntry> s_stations;
-        if (s_stations.empty() && natives.getRadioName) {
-            for (int32_t gi = 0; gi < 28; ++gi) {
-                const char* rName = nullptr;
-                __try { rName = natives.Invoke<const char*>(natives.getRadioName, gi); } __except (EXCEPTION_EXECUTE_HANDLER) { rName = nullptr; }
-                if (!rName || !rName[0]) break;
-                if (_stricmp(rName, "OFF") == 0 || _stricmp(rName, "RADIO_OFF") == 0) continue;
-                std::string locSt;
-                if (natives.getStringFromTextFile) {
-                    __try {
-                        const char* loc = natives.Invoke<const char*>(natives.getStringFromTextFile, rName);
-                        if (loc && loc[0] && std::strstr(loc, "NULL") == nullptr && std::strcmp(loc, rName) != 0) locSt = loc;
-                    } __except (EXCEPTION_EXECUTE_HANDLER) {}
-                }
-                std::string disp, ic;
-                ResolveRadioMeta(rName, locSt, disp, ic);
-                uint32_t bt = 0x22262E, bb = 0x121418;
-                lookupBrand(ic, bt, bb);
-                s_stations.push_back({ gi, ic, disp, bt, bb });
-            }
-            s_stations.push_back({ 255, "", "RADIO OFF", 0x22262E, 0x121418 });
-        }
-        if (s_stations.empty()) return;
         const int kNumSt = static_cast<int>(s_stations.size());
 
         // Find exact carousel index matching live hovered station (or currently tuned station)
@@ -7141,6 +7407,7 @@ private:
         const float cornerR = std::min(rw, rh) * 0.11f;
 
         // Live 3D Perspective Minimap (toggled with N, or auto-on for 9s on car entry; respects Day/Night!)
+        const D3DCOLOR mapAccentCol = GetMinimapAccentColor();
         if (Is3DMinimapActive()) {
             SnapshotWorldMapForRender();
             BuildMapPoliceList();
@@ -7151,7 +7418,7 @@ private:
                                      renderMapGps, renderMapMarkers,
                                      state.wantedLevel, !cfg.hardcoreNoCopBlips,
                                      wantedZoneCenterX, wantedZoneCenterY, GetWantedSearchRadius(),
-                                     renderMapCops, elapsedSec);
+                                     renderMapCops, elapsedSec, mapAccentCol);
         }
 
         // Subtle translucent white iFruit logo watermark in top-left corner of minimap (2D & 3D)
@@ -7176,20 +7443,41 @@ private:
         // (Gas station & Personal Car markers are now real static native GTA IV map blips
         //  on BOTH the minimap and the pause-menu world map — zero floating drift!)
 
-        // Clean Crisp Modern GTA 6 Vector Player Arrow + Subtle Camera FOV Cone at Exact Minimap Center!
-        if (cfg.showCustomArrow && !Is3DMinimapActive()) {
-            float arrowCx = rx0 + rw * 0.5f;
-            float arrowCy = ry0 + rh * 0.5f;
-            float arrowSz = (12.8f + 2.2f * radarExpandEase) * S;
-            float arrowDeg = 0.0f;
-            if (lastArrowTick > 0 && (renderTick - lastArrowTick) <= 8) {
-                // Use GTA IV CRadar's exact live radar-relative angle (radians -> degrees)
-                arrowDeg = -capturedArrowRad * (180.0f / UI::kPi);
-            } else {
-                // Exact fallback: ped/vehicle heading relative to camera forward
-                arrowDeg = AngleDeltaDeg(state.charHeadingDeg, state.headingDeg);
+        // Clean Crisp Modern GTA 6 Vector Player Arrow + Pixel-Locked 4-Gap Waypoint Ring on 2D Minimap!
+        if (!Is3DMinimapActive()) {
+            // 4-gap segmented waypoint circle in active minimap theme color (shown BOTH up close AND when far on the edge!)
+            if (lastWpBlipTick > 0 && (renderTick - lastWpBlipTick) <= 4) {
+                float wx = std::max(rx0, std::min(rx0 + rw, capturedWpPxX));
+                float wy = std::max(ry0, std::min(ry0 + rh, capturedWpPxY));
+                bool onEdge = (wx <= rx0 + 8.0f * S || wx >= rx0 + rw - 8.0f * S ||
+                               wy <= ry0 + 8.0f * S || wy >= ry0 + rh - 8.0f * S);
+                float innerR = (onEdge ? 8.2f : 11.2f) * S;
+                float outerR = (onEdge ? 10.4f : 13.6f) * S;
+                const float kCenters[4] = { 0.0f, 90.0f, 180.0f, 270.0f };
+                for (int k = 0; k < 4; ++k) {
+                    float startD = kCenters[k] - 27.0f;
+                    gfx.DrawRingArc(wx, wy, innerR - 1.2f * S, outerR + 1.2f * S, startD - 2.0f, 58.0f, UI::RGBA(8, 12, 16, 215), 14);
+                    gfx.DrawRingArc(wx, wy, innerR, outerR, startD, 54.0f, mapAccentCol, 14);
+                }
+                if (onEdge) {
+                    gfx.DrawCircle(wx, wy, 3.6f * S, UI::RGBA(10, 12, 16, 235), 12);
+                    gfx.DrawCircle(wx, wy, 2.3f * S, mapAccentCol, 12);
+                }
             }
-            gfx.DrawPlayerArrow(arrowCx, arrowCy, arrowSz, arrowDeg, radarDayFactor > 0.5f);
+            if (cfg.showCustomArrow) {
+                float arrowCx = rx0 + rw * 0.5f;
+                float arrowCy = ry0 + rh * 0.5f;
+                float arrowSz = (12.8f + 2.2f * radarExpandEase) * S;
+                float arrowDeg = 0.0f;
+                if (lastArrowTick > 0 && (renderTick - lastArrowTick) <= 8) {
+                    // Use GTA IV CRadar's exact live radar-relative angle (radians -> degrees)
+                    arrowDeg = -capturedArrowRad * (180.0f / UI::kPi);
+                } else {
+                    // Exact fallback: ped/vehicle heading relative to camera forward
+                    arrowDeg = AngleDeltaDeg(state.charHeadingDeg, state.headingDeg);
+                }
+                gfx.DrawPlayerArrow(arrowCx, arrowCy, arrowSz, arrowDeg, radarDayFactor > 0.5f);
+            }
         }
 
         if (state.inVehicle && state.gps.active && state.gps.totalRouteDist > 1.0f) {
@@ -7264,25 +7552,27 @@ private:
         const float cardW   = rw;
         float stackTopY     = ry0;
 
-        // A. TURN-BY-TURN GPS NAVIGATION CARD (VEHICLE ONLY!)
+        // A. TURN-BY-TURN GPS NAVIGATION CARD (VEHICLE ONLY! Theme-matched: GTA 4 Aqua, GTA 6 Pink, etc.)
+        D3DCOLOR navPanelCol  = GetMinimapNavPanelColor();
+        D3DCOLOR navAccentCol = mapAccentCol;
+
         if (gpsCardAlpha > 0.01f) {
             float a = gpsCardAlpha;
             const float gpsH = 52.0f * S;
             const float gpsY = stackTopY - cardGap - gpsH;
             stackTopY = gpsY;
 
-            gfx.DrawRoundedRect(rx0, gpsY, cardW, gpsH, cardR,
-                UI::RGBA(18, 22, 28, static_cast<uint8_t>(232 * a)), 10);
+            gfx.DrawRoundedRect(rx0, gpsY, cardW, gpsH, cardR, UI::WithAlpha(navPanelCol, a), 10);
 
             float boxW = gpsH;
             float boxX = rx0 + cardW - boxW;
             gfx.DrawRoundedRect4(boxX, gpsY, boxW, gpsH, 0.0f, cardR, cardR, 0.0f,
-                UI::RGBA(44, 229, 167, static_cast<uint8_t>(250 * a)), 10);
+                UI::WithAlpha(navAccentCol, a), 10);
             gfx.DrawTurnArrow(boxX + boxW * 0.5f, gpsY + gpsH * 0.5f, 26.0f * S, state.gps.turnType,
                 UI::RGBA(14, 18, 22, static_cast<uint8_t>(250 * a)));
 
             gfx.DrawRoundedRectOutline(rx0, gpsY, cardW, gpsH, cardR,
-                UI::RGBA(255, 255, 255, static_cast<uint8_t>(45 * a)), 1.1f * S, 10);
+                UI::RGBA(255, 255, 255, static_cast<uint8_t>(52 * a)), 1.1f * S, 10);
 
             gfx.DrawText(state.gps.instruction, rx0 + 12.0f * S, gpsY + 6.5f * S, UI::FontStyle::CoolveticaBold, 18.0f * S,
                 UI::RGBA(252, 254, 255, static_cast<uint8_t>(255 * a)), UI::Align::Left, false);
@@ -7290,7 +7580,7 @@ private:
                 ? "Now"
                 : FormatDistance(state.gps.distToTurnM, cfg.useMph);
             gfx.DrawText(turnDist, rx0 + 12.0f * S, gpsY + 28.5f * S, UI::FontStyle::Coolvetica, 14.5f * S,
-                UI::RGBA(198, 208, 222, static_cast<uint8_t>(238 * a)), UI::Align::Left, false);
+                UI::RGBA(212, 218, 232, static_cast<uint8_t>(240 * a)), UI::Align::Left, false);
         }
 
         // B. STANDALONE RADIO STATION + SONG + ARTIST CARD (with native colored station logo!)
@@ -7300,8 +7590,7 @@ private:
             const float radY = stackTopY - cardGap - radH;
             stackTopY = radY;
 
-            gfx.DrawRoundedRect(rx0, radY, cardW, radH, cardR,
-                UI::RGBA(18, 22, 28, static_cast<uint8_t>(232 * a)), 10);
+            gfx.DrawRoundedRect(rx0, radY, cardW, radH, cardR, UI::WithAlpha(navPanelCol, a), 10);
             gfx.DrawRoundedRectOutline(rx0, radY, cardW, radH, cardR,
                 UI::RGBA(255, 255, 255, static_cast<uint8_t>(48 * a)), 1.1f * S, 10);
 
@@ -7344,7 +7633,7 @@ private:
                 : (!state.radio.songTitle.empty() ? "Liberty City Radio" : "Live Broadcast");
 
             gfx.DrawText(stLine, textX, radY + 6.5f * S, UI::FontStyle::BebasCaps, 14.5f * S,
-                UI::RGBA(64, 232, 180, static_cast<uint8_t>(245 * a)), UI::Align::Left, false);
+                UI::WithAlpha(navAccentCol, a), UI::Align::Left, false);
             gfx.DrawText(songLine, textX, radY + 23.5f * S, UI::FontStyle::CoolveticaBold, 16.5f * S,
                 UI::RGBA(252, 254, 255, static_cast<uint8_t>(255 * a)), UI::Align::Left, false);
             gfx.DrawText(artLine, textX, radY + 44.0f * S, UI::FontStyle::Coolvetica, 13.5f * S,
@@ -7364,8 +7653,7 @@ private:
             // Background card smoothly fades with the vehicle name; when name fades out,
             // the 3 circular rings stay cleanly visible with their own dark circular glass backings!
             if (nameA > 0.01f) {
-                gfx.DrawRoundedRect(rx0, vehY, cardW, vehH, cardR,
-                    UI::RGBA(18, 22, 28, static_cast<uint8_t>(228 * nameA)), 10);
+                gfx.DrawRoundedRect(rx0, vehY, cardW, vehH, cardR, UI::WithAlpha(navPanelCol, nameA), 10);
                 gfx.DrawRoundedRectOutline(rx0, vehY, cardW, vehH, cardR,
                     UI::RGBA(255, 255, 255, static_cast<uint8_t>(48 * nameA)), 1.1f * S, 10);
 
@@ -7427,8 +7715,7 @@ private:
             const float cardH = 62.0f * S;
             const float cardY = stackTopY - cardGap - cardH;
 
-            gfx.DrawRoundedRect(rx0, cardY, cardW, cardH, cardR,
-                UI::RGBA(18, 22, 28, static_cast<uint8_t>(228 * a)), 10);
+            gfx.DrawRoundedRect(rx0, cardY, cardW, cardH, cardR, UI::WithAlpha(navPanelCol, a), 10);
             gfx.DrawRoundedRectOutline(rx0, cardY, cardW, cardH, cardR,
                 UI::RGBA(255, 255, 255, static_cast<uint8_t>(48 * a)), 1.1f * S, 10);
 
@@ -7733,6 +8020,247 @@ private:
             }
         }
 
+        // 2e) GTA 6 In-World 3D Ground Prompts for Dropped Weapons & Cash (Press [E] to Pick Up!)
+        if (!state.inVehicle && !wheelOpen && !worldMap.isOpen && !nearCarTrunk && !npcTargetActive && pPickupsArray) {
+            GroundPickupItem best{};
+            if (FindClosestGroundPickupSEH(state.pos, best)) {
+                float sx = 0.0f, sy = 0.0f, dep = 0.0f;
+                GTA4::Vec3 wp{ best.pos.x, best.pos.y, best.pos.z + 0.25f };
+                if (ProjectWorldToScreen(wp, sx, sy, dep) && dep > 0.25f && dep < 14.0f) {
+                    const char* label = best.isCash ? "CASH" : GetWeaponName(best.weaponId);
+                    float capW = 22.0f * S, capH = 19.0f * S;
+                    float fs   = 18.0f * S;
+                    float tw   = gfx.MeasureTextWidth(label, UI::FontStyle::BebasCaps, fs);
+                    float totW = capW + 7.0f * S + tw;
+                    float x0   = sx - totW * 0.5f;
+                    gfx.DrawRoundedRect(x0 - 1.5f * S, sy - capH * 0.5f - 1.5f * S, capW + 3.0f * S, capH + 3.0f * S, 4.5f * S, UI::RGBA(10, 12, 16, 224), 6);
+                    gfx.DrawRoundedRect(x0, sy - capH * 0.5f, capW, capH, 3.5f * S, UI::RGBA(236, 240, 246, 246), 6);
+                    gfx.DrawText("E", x0 + capW * 0.5f, sy - 6.5f * S, UI::FontStyle::BebasCaps, 13.5f * S,
+                        UI::RGBA(14, 16, 22, 255), UI::Align::Center, false);
+                    DrawGta6OutlinedText(label, x0 + capW + 7.0f * S, sy - fs * 0.50f, UI::FontStyle::BebasCaps, fs,
+                        best.isCash ? UI::RGBA(146, 242, 176, 255) : UI::RGBA(248, 250, 255, 255), UI::Align::Left, 0.96f);
+
+                    HWND fg = GetForegroundWindow();
+                    DWORD fgPid = 0;
+                    if (fg) GetWindowThreadProcessId(fg, &fgPid);
+                    bool eNow = (fgPid == GetCurrentProcessId()) && ((GetAsyncKeyState('E') & 0x8000) != 0);
+                    if (eNow && !pickupEPrevDown) {
+                        ApprovePickupIdx(best.idx);
+                    }
+                    pickupEPrevDown = eNow;
+                }
+            } else {
+                pickupEPrevDown = false;
+            }
+        }
+
+        // 2f) GTA 6 Food Outlet Counter Menu (Burger Shot, Cluckin' Bell, 69th St Diner, Superstar Cafe, Mr. Fuk's!)
+        //     Shows vertical node-line UI with Heart / Stamina Bolt / Focus Eye circular icons & permanent stat upgrades!
+        nearFoodOutletBrand = -1;
+        if (!state.inVehicle && !wheelOpen && !worldMap.isOpen && !photoModeOpen && !storeRobAiming && !npcTargetActive && !nearCarTrunk) {
+            struct FoodSpot { float x, y, z; int brand; }; // 0=BurgerShot, 1=CluckinBell, 2=Diner/Cafe
+            static const FoodSpot kFoodSpots[] = {
+                {  -159.0f,   273.0f, 15.0f, 0 }, // Burger Shot (Star Junction)
+                {  1228.0f,   474.0f, 29.0f, 0 }, // Burger Shot (Beechwood City)
+                {  -328.0f,  1576.0f, 21.0f, 0 }, // Burger Shot (Northwood)
+                { -1181.0f,  1130.0f, 19.0f, 0 }, // Burger Shot (Leftwood)
+                {  -164.0f,   119.0f, 15.0f, 1 }, // Cluckin' Bell (Star Junction)
+                {   903.0f,  -499.0f, 16.0f, 2 }, // 69th Street Diner (Hove Beach)
+                {  -246.0f,   430.0f, 15.0f, 2 }, // Superstar Cafe (Lancet / Algonquin)
+                {   -94.0f,   872.0f, 15.0f, 2 }, // Superstar Cafe (Middle Park East)
+                { -1556.0f,   216.0f, 18.0f, 2 }, // Mr. Fuk's Rice Box (Alderney City)
+                {  1029.0f,   215.0f, 34.0f, 2 }, // Steinway Beer Garden / Diner
+            };
+            // 1) Universal trigger: whenever GTA IV's own food counter prompt fires (works at EVERY Burger Shot, Cluckin' Bell, Diner & Vendor!)
+            if (foodTooltipActiveTick > 0 && (renderTick - foodTooltipActiveTick) <= 18) {
+                nearFoodOutletBrand = foodTooltipBrand;
+                nearFoodOutletPos   = { state.pos.x, state.pos.y, state.pos.z + 1.15f };
+            } else {
+                float bestFoodD2 = 12.5f * 12.5f;
+                for (const auto& fsSpot : kFoodSpots) {
+                    float dx = state.pos.x - fsSpot.x;
+                    float dy = state.pos.y - fsSpot.y;
+                    float dz = std::fabs(state.pos.z - fsSpot.z);
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < bestFoodD2 && dz < 4.5f) {
+                        bestFoodD2          = d2;
+                        nearFoodOutletBrand = fsSpot.brand;
+                        nearFoodOutletPos   = { fsSpot.x, fsSpot.y, fsSpot.z + 1.15f };
+                    }
+                }
+            }
+
+            // Reset per-outlet meal limit once Niko walks away (>30m) to another outlet
+            if (outletMealsServed > 0 && std::hypot(state.pos.x - lastOutletPos.x, state.pos.y - lastOutletPos.y) > 30.0f) {
+                outletMealsServed = 0;
+            }
+
+            if (nearFoodOutletBrand >= 0) {
+                // If Niko has already ordered 4 meals at this outlet, the outlet refuses further service!
+                if (outletMealsServed >= 4) {
+                    float sx = gfx.screenW * 0.56f;
+                    float sy = gfx.screenH * 0.44f;
+                    DrawGta6OutlinedText("OUTLET REFUSED SERVICE — YOU'VE HAD ENOUGH (4/4)", sx, sy,
+                        UI::FontStyle::BebasCaps, 20.0f * S, UI::RGBA(255, 142, 152, 255), UI::Align::Left, 0.96f);
+                    foodUpPrevDown = foodDnPrevDown = foodEPrevDown = false;
+                } else {
+                static const FoodMenuItem kMenus[3][5] = {
+                    // 0: Burger Shot
+                    {
+                        { "BLEEDER BURGER ($12)",       12, 100, false, false },
+                        { "HEART STOPPER ($18)",        18, 100, true,  false },
+                        { "TORPEDO COMBO ($14)",        14,  80, false, true  },
+                        { "ECOLA SODA ($2)",             2,  20, true,  true  },
+                        { "SPRUNK SODA ($2)",            2,  20, true,  false }
+                    },
+                    // 1: Cluckin' Bell
+                    {
+                        { "FOWL WRAP ($9)",              9,  80, false, false },
+                        { "CLUCKIN' HUGE MEAL ($15)",   15, 100, true,  false },
+                        { "CLUCKIN' WINGS ($12)",       12,  80, false, true  },
+                        { "ECOLA SODA ($2)",             2,  20, true,  true  },
+                        { "SPRUNK SODA ($2)",            2,  20, true,  false }
+                    },
+                    // 2: 69th St Diner / Superstar Cafe / Mr. Fuk's
+                    {
+                        { "LIBERTY STEAK SANDWICH ($16)", 16, 100, false, false },
+                        { "HOUSE SPECIAL PLATTER ($14)",  14, 100, true,  false },
+                        { "PIBWASSER PILSNER ($5)",        5,  25, false, true  },
+                        { "ECOLA SODA ($2)",               2,  20, true,  true  },
+                        { "SPRUNK SODA ($2)",              2,  20, true,  false }
+                    }
+                };
+                const FoodMenuItem* menu = kMenus[nearFoodOutletBrand];
+                constexpr int kCount = 5;
+                if (foodMenuIdx < 0) foodMenuIdx = 0;
+                if (foodMenuIdx >= kCount) foodMenuIdx = kCount - 1;
+
+                // Keyboard navigation: Up/Down arrows (or R/T) to select, E to buy!
+                HWND fg = GetForegroundWindow();
+                DWORD fgPid = 0;
+                if (fg) GetWindowThreadProcessId(fg, &fgPid);
+                bool focusedNow = (fgPid == GetCurrentProcessId());
+                bool upNow = focusedNow && (((GetAsyncKeyState(VK_UP) & 0x8000) != 0) || ((GetAsyncKeyState('R') & 0x8000) != 0));
+                bool dnNow = focusedNow && (((GetAsyncKeyState(VK_DOWN) & 0x8000) != 0) || ((GetAsyncKeyState('T') & 0x8000) != 0));
+                bool eNow  = focusedNow && ((GetAsyncKeyState('E') & 0x8000) != 0);
+                if (upNow && !foodUpPrevDown) foodMenuIdx = (foodMenuIdx + kCount - 1) % kCount;
+                if (dnNow && !foodDnPrevDown) foodMenuIdx = (foodMenuIdx + 1) % kCount;
+                if (eNow && !foodEPrevDown) {
+                    const FoodMenuItem& item = menu[foodMenuIdx];
+                    if (state.cash >= item.price) {
+                        pendingFoodCost.fetch_add(item.price, std::memory_order_relaxed);
+                        pendingFoodHeal.fetch_add(item.healHp, std::memory_order_relaxed);
+                        outletMealsServed++;
+                        lastOutletPos = state.pos;
+                        if (item.healHp > 0) {
+                            healGlowTimer    = 1.15f;
+                            healGlowIsTrauma = false;
+                            PlayHealChimeAsync(false);
+                        }
+                        bool upgraded = false;
+                        bool anyProg  = false;
+                        // Permanent Stamina/Focus boost only unlocks after > 4 qualifying meals in sequence (every 5th meal)!
+                        if (item.permStam) {
+                            state.staminaNorm = 1.0f;
+                            if (cfg.permStaminaBonus < 1.0f) {
+                                cfg.mealsTowardsStamina++;
+                                anyProg = true;
+                                if (cfg.mealsTowardsStamina > 4) {
+                                    cfg.mealsTowardsStamina = 0;
+                                    cfg.permStaminaBonus = std::min(1.0f, cfg.permStaminaBonus + 0.10f);
+                                    upgraded = true;
+                                    int lv = 1 + static_cast<int>(std::round(cfg.permStaminaBonus * 10.0f));
+                                    ShowToast("+ Permanent Stamina Up (Lv. " + std::to_string(lv) + ")", UI::RGBA(74, 232, 212, 255), 3.4f, FeedIconKind::None);
+                                } else {
+                                    ShowToast("Stamina Progress (" + std::to_string(cfg.mealsTowardsStamina) + "/5 Meals)", UI::RGBA(170, 238, 228, 255), 2.4f, FeedIconKind::None);
+                                }
+                            }
+                        }
+                        if (item.permFocus) {
+                            focusNorm = 1.0f;
+                            if (cfg.permFocusBonus < 1.0f) {
+                                cfg.mealsTowardsFocus++;
+                                anyProg = true;
+                                if (cfg.mealsTowardsFocus > 4) {
+                                    cfg.mealsTowardsFocus = 0;
+                                    cfg.permFocusBonus = std::min(1.0f, cfg.permFocusBonus + 0.10f);
+                                    upgraded = true;
+                                    int lv = 1 + static_cast<int>(std::round(cfg.permFocusBonus * 10.0f));
+                                    ShowToast("+ Permanent Focus Up (Lv. " + std::to_string(lv) + ")", UI::RGBA(186, 138, 252, 255), 3.4f, FeedIconKind::None);
+                                } else {
+                                    ShowToast("Focus Progress (" + std::to_string(cfg.mealsTowardsFocus) + "/5 Meals)", UI::RGBA(206, 178, 252, 255), 2.4f, FeedIconKind::None);
+                                }
+                            }
+                        }
+                        if (anyProg || upgraded) {
+                            cfg.Save();
+                            if (upgraded) hudPulseTimer = 4.5f;
+                        } else {
+                            ShowToast("Bought " + ToNiceTitleCase(item.name), UI::RGBA(248, 250, 255, 255), 2.6f, FeedIconKind::None);
+                        }
+                    } else {
+                        ShowToast("Not Enough Cash", UI::RGBA(255, 118, 128, 255), 2.2f, FeedIconKind::Wallet);
+                    }
+                }
+                foodUpPrevDown = upNow;
+                foodDnPrevDown = dnNow;
+                foodEPrevDown  = eNow;
+
+                // Anchor right beside the counter (GTA 6 style ~57% X, ~39% Y)
+                float sx = gfx.screenW * 0.575f;
+                float sy = gfx.screenH * 0.395f;
+                float stepY = 36.0f * S;
+                float rSel  = 13.5f * S;
+                float rDot  = 6.4f * S;
+
+                float y0 = sy;
+                float y1 = sy + static_cast<float>(kCount - 1) * stepY;
+                float stemW = 2.8f * S;
+                gfx.DrawRect(sx - (stemW + 2.0f * S) * 0.5f, y0, stemW + 2.0f * S, y1 - y0, UI::RGBA(10, 12, 16, 215));
+                gfx.DrawRect(sx - stemW * 0.5f, y0, stemW, y1 - y0, UI::RGBA(232, 238, 246, 225));
+
+                for (int i = 0; i < kCount; ++i) {
+                    float ny  = sy + static_cast<float>(i) * stepY;
+                    bool  sel = (i == foodMenuIdx);
+                    float rowA = (i == kCount - 1 && !sel) ? 0.62f : 1.0f;
+
+                    if (sel) {
+                        DrawGta6KeyCircle(sx, ny, rSel, "E", 0.0f, false, 1.0f);
+                    } else {
+                        gfx.DrawCircle(sx, ny, rDot + 1.8f * S, UI::RGBA(10, 12, 16, static_cast<uint8_t>(225 * rowA)), 16);
+                        gfx.DrawCircle(sx, ny, rDot, UI::RGBA(232, 238, 246, static_cast<uint8_t>(235 * rowA)), 16);
+                    }
+
+                    float curX = sx + rSel + 12.0f * S;
+                    float icoR = (sel ? 11.0f : 9.8f) * S;
+                    auto drawStatBadge = [&](int kind) {
+                        float cxI = curX + icoR;
+                        D3DCOLOR bgCol = (kind == 0) ? UI::RGBA(238, 126, 178, static_cast<uint8_t>(245 * rowA))
+                                       : ((kind == 1) ? UI::RGBA(74, 232, 212, static_cast<uint8_t>(245 * rowA))
+                                                      : UI::RGBA(178, 134, 248, static_cast<uint8_t>(245 * rowA)));
+                        gfx.DrawCircle(cxI, ny, icoR + 1.4f * S, UI::RGBA(10, 12, 16, static_cast<uint8_t>(220 * rowA)), 18);
+                        gfx.DrawCircle(cxI, ny, icoR, bgCol, 18);
+                        D3DCOLOR fgCol = (kind == 0) ? UI::RGBA(255, 255, 255, static_cast<uint8_t>(255 * rowA))
+                                                     : UI::RGBA(16, 20, 26, static_cast<uint8_t>(250 * rowA));
+                        if (kind == 0)      gfx.DrawHeartIcon(cxI, ny + 0.5f * S, icoR * 1.15f, fgCol);
+                        else if (kind == 1) gfx.DrawBoltIcon(cxI, ny, icoR * 1.18f, fgCol);
+                        else                gfx.DrawEyeIcon(cxI, ny, icoR * 1.25f, fgCol);
+                        curX += icoR * 2.0f + 5.5f * S;
+                    };
+                    if (menu[i].healHp >= 50) drawStatBadge(0);
+                    if (menu[i].permStam)     drawStatBadge(1);
+                    if (menu[i].permFocus)    drawStatBadge(2);
+
+                    float fs = (sel ? 23.0f : 20.5f) * S;
+                    D3DCOLOR txtCol = sel ? UI::RGBA(255, 255, 255, 255) : UI::RGBA(218, 224, 234, 255);
+                    DrawGta6OutlinedText(menu[i].name, curX + 2.0f * S, ny - fs * 0.50f, UI::FontStyle::BebasCaps, fs, txtCol, UI::Align::Left, rowA);
+                }
+                }
+            } else {
+                foodUpPrevDown = foodDnPrevDown = foodEPrevDown = false;
+            }
+        }
+
         if (cfg.enableFuelSystem && state.inVehicle && fuelOutStalled) {
             float pulse = 0.55f + 0.45f * std::sin(elapsedSec * 8.0f);
             const char* msg = "OUT OF FUEL — ENGINE STALLED";
@@ -7768,14 +8296,19 @@ private:
     //      "Used Trauma Kit | 100% Health" + icon, and "+ $80" + wallet icon!)
     // =========================================================================
     void DrawCashNotifications(float S) {
+        std::vector<CashDeltaPopup> snap;
+        if (!TryAcquireSRWLockExclusive(&feedLock)) return;
+        if (!cashDeltas.empty()) snap = cashDeltas;
+        ReleaseSRWLockExclusive(&feedLock);
+        if (snap.empty()) return;
         const float rightX   = gfx.screenW - 34.0f * S;
         const float circleR  = 13.0f * S;
         const float textFs   = 16.5f * S;
         const float rowStep  = 30.0f * S;
         const float baseY    = gfx.screenH * 0.40f;
 
-        for (size_t i = 0; i < cashDeltas.size(); ++i) {
-            const auto& cd = cashDeltas[i];
+        for (size_t i = 0; i < snap.size(); ++i) {
+            const auto& cd = snap[i];
             float progress = 1.0f - Clamp01(cd.timer / std::max(0.1f, cd.duration));
             float a = (progress < 0.12f) ? (progress / 0.12f) : Clamp01((1.0f - progress) / 0.28f);
             if (a <= 0.01f) continue;
@@ -8407,21 +8940,12 @@ private:
             }
             bool showAmmo = hasWep && !IsMeleeWeapon(wep.id);
 
-            // Borderless themed matte card + GTA 6 arched spotlight glow sitting right above the ammo strip!
+            // Borderless themed matte card + silky-smooth GPU radial spotlight dome above the ammo strip!
             if (hovered) {
                 gfx.DrawRoundedRect(x0, y0, cw, ch, boxR, kHovBg, 10);
-                // Arched radial spotlight glow inside card right above the ammo strip (exact match to reference!)
                 float glowBaseY = showAmmo ? (y0 + ch - ammoBarH) : (y0 + ch - 4.0f * S);
-                float maxGlowH  = 24.0f * S;
-                for (int g = 0; g < 6; ++g) {
-                    float t  = static_cast<float>(g) / 5.0f;           // 0 (widest/softest) -> 1 (brightest core)
-                    float gw = cw * (0.94f - t * 0.36f);
-                    float gh = maxGlowH * (1.0f - t * 0.68f);
-                    float gx = sx - gw * 0.5f;
-                    float gy = glowBaseY - gh;
-                    float ga = (0.09f + t * 0.13f) * a;
-                    gfx.DrawGradientRectV(gx, gy, gw, gh, UI::WithAlpha(wth.accent, 0.0f), UI::WithAlpha(wth.accent, ga));
-                }
+                gfx.DrawEllipticalTopGlow(sx, glowBaseY, cw * 0.49f, 24.0f * S, UI::WithAlpha(wth.accent, 0.62f * a), 48);
+                gfx.DrawEllipticalTopGlow(sx, glowBaseY, cw * 0.34f, 12.0f * S, UI::WithAlpha(wth.accent, 0.42f * a), 36);
             } else if (hasWep) {
                 gfx.DrawRoundedRect(x0, y0, cw, ch, boxR, kDarkBg, 10);
             } else {

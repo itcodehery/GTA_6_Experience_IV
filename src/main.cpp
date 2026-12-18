@@ -130,6 +130,26 @@ void**           g_pSmCurrentThread   = nullptr;
 uint64_t         g_lastScriptTick     = 0;
 bool             g_loggedGasBlips     = false;
 
+// Hook for CPickup::Update (0x00B0E530, called from CPickups::Update at 0x00B0F466)
+// Blocks auto walk-over pickup for dropped weapons & cash; requires [E] prompt press!
+using PickupUpdateFn           = uint8_t (__thiscall*)(void* pickup, void* playerPed, uint32_t arg2);
+using GetWepTypeFromModelIdxFn = int32_t (__cdecl*)(int32_t modelIdx);
+PickupUpdateFn           g_origPickupUpdate         = nullptr;
+uint8_t*                 g_pPickupsArray            = nullptr;
+GetWepTypeFromModelIdxFn g_fnGetWepTypeFromModelIdx = nullptr;
+const int32_t*           g_pMoneyModelIdx1          = nullptr;
+const int32_t*           g_pMoneyModelIdx2          = nullptr;
+
+// Hook for CRadar::DrawGpsPolyline (0x00906A40, called from CGpsSlot::Render at 0x009362B1)
+// Widens + themes the 2D minimap GPS route strip to match the selected minimap color theme!
+using DrawGpsPolylineFn = void (__cdecl*)(int32_t numNodes, const void* pNodes, uint32_t color,
+                                          float a4, float a5, uint32_t a6, float a7, float a8);
+DrawGpsPolylineFn g_origDrawGpsPolyline = nullptr;
+float             g_origGpsWidthScale   = 0.0f;
+float             g_origGpsMinWidth     = 20.0f;
+float             g_gpsWidthScaleLive   = 0.0f;
+float             g_gpsMinWidthLive     = 20.0f;
+
 void Log(const char* fmt, ...) {
     if (!g_logPath[0]) return;
     FILE* f = nullptr;
@@ -409,10 +429,12 @@ void __fastcall hkDrawRadarBlipSprite(void* tex, void* /*edx*/, const float* pos
     bool isPause = (g_pIsPauseMap && *g_pIsPauseMap != 0);
     if (!isPause && g_hud && g_hud->cfg.enabled && tex && pos2D) {
         void* centerTex = nullptr;
+        void* wpTex     = nullptr;
         if (g_pRadarSprites && g_pCenterSpriteIdx) {
             __try {
                 int32_t cIdx = *g_pCenterSpriteIdx;
                 if (cIdx >= 0 && cIdx < 256) centerTex = g_pRadarSprites[cIdx];
+                wpTex = g_pRadarSprites[8]; // RADAR_SPRITE_WAYPOINT (8)
             } __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
         bool atCenter = (std::fabs(pos2D[0] - 0.5f) < 0.015f && std::fabs(pos2D[1] - 0.5f) < 0.015f);
@@ -422,6 +444,16 @@ void __fastcall hkDrawRadarBlipSprite(void* tex, void* /*edx*/, const float* pos
         }
         if (g_hud->Is3DMinimapActive() || g_hud->IsPhotoModeOpen()) {
             return; // Hide all 2D radar blips while 3D Minimap or Photo Mode is active!
+        }
+        // Capture exact 2D radar waypoint screen pixel directly from the live radar D3D9 viewport!
+        if (wpTex && tex == wpTex) {
+            D3DVIEWPORT9 vp{};
+            if (g_d3dDevice && SUCCEEDED(g_d3dDevice->GetViewport(&vp)) && vp.Width > 50 && vp.Height > 40) {
+                float sx = static_cast<float>(vp.X) + pos2D[0] * static_cast<float>(vp.Width);
+                float sy = static_cast<float>(vp.Y) + pos2D[1] * static_cast<float>(vp.Height);
+                g_hud->OnCaptureWaypointBlipScreenPx(sx, sy);
+            }
+            return;
         }
 
         // GTA 6 Hardcore Mode: hide flashing red/blue police blips when wanted!
@@ -497,8 +529,12 @@ void __cdecl hkSetRadarZoom(float zoom, uint32_t flag) {
 }
 
 void __cdecl hkHelpPrintString(float x, float y, const uint16_t* text, int a, int b) {
-    if (g_hud && g_hud->cfg.enabled && g_hud->cfg.showCustomTooltips && text) {
-        if (g_hud->OnCaptureHelpTooltip(text)) {
+    if (g_hud && g_hud->cfg.enabled && text) {
+        // Always intercept vanilla food purchase prompts ("Press [E] to buy a Bleeder for $1.") for our GTA 6 Food Menu!
+        if (g_hud->TryInterceptFoodTooltip(text)) {
+            return;
+        }
+        if (g_hud->cfg.showCustomTooltips && g_hud->OnCaptureHelpTooltip(text)) {
             return; // Suppress vanilla black box & text cleanly while CHelpMessage timers/audio keep running!
         }
     }
@@ -679,6 +715,106 @@ void __cdecl hkRadioHudDrawLogos() {
     if (!suppressVanilla && g_origRadioHudDrawLogos) {
         g_origRadioHudDrawLogos();
     }
+}
+
+uint8_t __fastcall hkPickupUpdate(void* pickup, void* /*edx*/, void* playerPed, uint32_t arg2) {
+    if (!g_origPickupUpdate) return 0;
+    if (!g_hud || !g_hud->cfg.enabled || !g_pPickupsArray || !pickup) {
+        return g_origPickupUpdate(pickup, playerPed, arg2);
+    }
+
+    uintptr_t pAddr = reinterpret_cast<uintptr_t>(pickup);
+    uintptr_t bAddr = reinterpret_cast<uintptr_t>(g_pPickupsArray);
+    if (pAddr < bAddr || (pAddr - bAddr) >= 1500u * 0x50u) {
+        return g_origPickupUpdate(pickup, playerPed, arg2);
+    }
+    int32_t idx = static_cast<int32_t>((pAddr - bAddr) / 0x50u);
+
+    bool isTargetPickup = false;
+    bool hasObj         = false;
+    float px = 0.0f, py = 0.0f, pz = 0.0f;
+    __try {
+        const uint8_t* pb = reinterpret_cast<const uint8_t*>(pickup);
+        if (pb[0x44] != 0) {
+            hasObj = (*reinterpret_cast<void* const*>(pb + 0x04) != nullptr);
+            int16_t modelIdx = *reinterpret_cast<const int16_t*>(pb + 0x40);
+            bool isCash = (g_pMoneyModelIdx1 && modelIdx == *g_pMoneyModelIdx1) ||
+                          (g_pMoneyModelIdx2 && modelIdx == *g_pMoneyModelIdx2);
+            int32_t wid = (!isCash && g_fnGetWepTypeFromModelIdx) ? g_fnGetWepTypeFromModelIdx(modelIdx) : -1;
+            isTargetPickup = isCash || (wid >= 1 && wid <= 46);
+            if (isTargetPickup) {
+                px = *reinterpret_cast<const float*>(pb + 0x18);
+                py = *reinterpret_cast<const float*>(pb + 0x1C);
+                pz = *reinterpret_cast<const float*>(pb + 0x20);
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        isTargetPickup = false;
+    }
+
+    if (!isTargetPickup || !hasObj) {
+        return g_origPickupUpdate(pickup, playerPed, arg2);
+    }
+
+    // If player explicitly tapped [E] on this pickup, collect it immediately (even up to 3.6m away)!
+    if (g_hud->IsPickupApproved(idx)) {
+        float* posPtr = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(pickup) + 0x18);
+        float origX = px, origY = py, origZ = pz;
+        __try {
+            posPtr[0] = g_hud->state.pos.x;
+            posPtr[1] = g_hud->state.pos.y;
+            posPtr[2] = g_hud->state.pos.z;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+
+        uint8_t collected = g_origPickupUpdate(pickup, playerPed, arg2);
+        if (collected) {
+            g_hud->ClearApprovedPickup();
+        } else {
+            __try {
+                posPtr[0] = origX;
+                posPtr[1] = origY;
+                posPtr[2] = origZ;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        return collected;
+    }
+
+    // Block automatic walk-over collection when on foot near a dropped weapon or cash stack!
+    if (!g_hud->state.inVehicle) {
+        float dx = px - g_hud->state.pos.x;
+        float dy = py - g_hud->state.pos.y;
+        float dz = std::fabs(pz - g_hud->state.pos.z);
+        if (dx * dx + dy * dy < 2.3f * 2.3f && dz < 2.2f) {
+            return 0;
+        }
+    }
+    return g_origPickupUpdate(pickup, playerPed, arg2);
+}
+
+void __cdecl hkDrawGpsPolyline(int32_t numNodes, const void* pNodes, uint32_t color,
+                               float a4, float a5, uint32_t a6, float a7, float a8) {
+    if (!g_origDrawGpsPolyline) return;
+    bool isPause = (g_pIsPauseMap && *g_pIsPauseMap != 0);
+    if (!isPause && g_hud && g_hud->cfg.enabled && (g_hud->Is3DMinimapActive() || g_hud->IsPhotoModeOpen())) {
+        return; // Hide 2D GPS polyline when 3D minimap or Photo Mode is active
+    }
+    if (g_hud && g_hud->cfg.enabled) {
+        D3DCOLOR acc = g_hud->GetMinimapAccentColor();
+        uint8_t cr = static_cast<uint8_t>((acc >> 16) & 0xFF);
+        uint8_t cg = static_cast<uint8_t>((acc >> 8)  & 0xFF);
+        uint8_t cb = static_cast<uint8_t>(acc & 0xFF);
+        if (!isPause && g_origGpsWidthScale > 0.0f) {
+            // Single clean, borderless wide themed GPS route strip (no stacked halo/outline borders!)
+            g_gpsWidthScaleLive = g_origGpsWidthScale * 1.48f;
+            g_gpsMinWidthLive   = g_origGpsMinWidth * 1.45f;
+            g_origDrawGpsPolyline(numNodes, pNodes, UI::RGBA(cr, cg, cb, 255), a4, a5, a6, a7, a8);
+            return;
+        }
+        // Pause map: single clean theme-colored pass
+        g_origDrawGpsPolyline(numNodes, pNodes, acc, a4, a5, a6, a7, a8);
+        return;
+    }
+    g_origDrawGpsPolyline(numNodes, pNodes, color, a4, a5, a6, a7, a8);
 }
 
 void PatchCallRel32(uint8_t* callInstr, void* targetFn) {
@@ -968,8 +1104,8 @@ void InstallRadarAndGpsPatches() {
             camPatched, g_hud->cfg.disableCamAutoCenter ? 1 : 0, g_hud->cfg.vehCamAutoCenter ? 1 : 0);
     }
 
-    // 7) Native GTA IV help tooltips left completely untouched (only hook if explicitly enabled in INI)
-    if (g_hud->cfg.showCustomTooltips) {
+    // 7) Always hook CHelpMessage::Draw so we can intercept food outlet prompts (and custom tooltips if enabled)
+    {
         static const uint8_t helpPat[] = {
             0x6A, 0xFF, 0x6A, 0xFF,
             0x8D, 0x86, 0xB0, 0x04, 0x00, 0x00,
@@ -985,13 +1121,12 @@ void InstallRadarAndGpsPatches() {
                 int32_t rel = *reinterpret_cast<const int32_t*>(callSite + 1);
                 g_origHelpPrintString = reinterpret_cast<HelpPrintStringFn>(callSite + 5 + rel);
                 PatchCallRel32(callSite, reinterpret_cast<void*>(&hkHelpPrintString));
-                Log("Hooked CHelpMessage::Draw at 0x%08X (ShowCustomTooltips=1)",
-                    static_cast<uint32_t>(reinterpret_cast<uintptr_t>(callSite)));
+                Log("Hooked CHelpMessage::Draw at 0x%08X (ShowCustomTooltips=%d, FoodMenuIntercept=1)",
+                    static_cast<uint32_t>(reinterpret_cast<uintptr_t>(callSite)),
+                    g_hud->cfg.showCustomTooltips ? 1 : 0);
                 break;
             }
         }
-    } else {
-        Log("Native GTA IV help tooltips active (ShowCustomTooltips=0)");
     }
 
     // 8) Hook BOTH CHudComponent::Draw text paths (0x008FF47D PrintString & 0x008FF4A2 PrintStringFromBottomUp)
@@ -1137,6 +1272,121 @@ void InstallRadarAndGpsPatches() {
             }
         }
     }
+
+    // 11) Hook CPickup::Update inside CPickups::Update (ASLR-safe pattern!)
+    //     81 C7 <aPickUps> 80 7F 44 00 74 2F 80 7C 24 13 00 75 28 55 E8 <rel32> 50 8B CF E8 <CPickup::Update>
+    bool hookedPickups = false;
+    for (uintptr_t i = 0; i + 34 < textSize; ++i) {
+        if (p[i] == 0x81 && p[i + 1] == 0xC7 &&
+            p[i + 6] == 0x80 && p[i + 7] == 0x7F && p[i + 8] == 0x44 && p[i + 9] == 0x00 &&
+            p[i + 10] == 0x74 && p[i + 11] == 0x2F &&
+            p[i + 12] == 0x80 && p[i + 13] == 0x7C && p[i + 14] == 0x24 && p[i + 15] == 0x13 && p[i + 16] == 0x00 &&
+            p[i + 17] == 0x75 && p[i + 18] == 0x28 && p[i + 19] == 0x55 && p[i + 20] == 0xE8 &&
+            p[i + 25] == 0x50 && p[i + 26] == 0x8B && p[i + 27] == 0xCF && p[i + 28] == 0xE8) {
+            g_pPickupsArray = *reinterpret_cast<uint8_t* const*>(p + i + 2);
+            uint8_t* callSite = p + i + 28;
+            int32_t rel = *reinterpret_cast<const int32_t*>(callSite + 1);
+            uint8_t* fnPickupUpdate = callSite + 5 + rel;
+            g_origPickupUpdate = reinterpret_cast<PickupUpdateFn>(fnPickupUpdate);
+
+            // Resolve MI_MONEY_1, MI_MONEY_2 & GetWeaponTypeFromModelIndex inside CPickup::Update!
+            for (uintptr_t off = 0x400; off < 0x900; ++off) {
+                uint8_t* m = fnPickupUpdate + off;
+                if (m[0] == 0x0F && m[1] == 0xBF && m[2] == 0x4E && m[3] == 0x40 &&
+                    m[4] == 0x89 && m[5] == 0x44 && m[6] == 0x24 && m[7] == 0x48 &&
+                    m[8] == 0x3B && m[9] == 0x0D && m[14] == 0x0F && m[15] == 0x84 &&
+                    m[20] == 0x3B && m[21] == 0x0D && m[26] == 0x0F && m[27] == 0x84) {
+                    g_pMoneyModelIdx1 = *reinterpret_cast<const int32_t* const*>(m + 10);
+                    g_pMoneyModelIdx2 = *reinterpret_cast<const int32_t* const*>(m + 22);
+                    for (uintptr_t k = 28; k < 180; ++k) {
+                        if (m[k] == 0x51 && m[k + 1] == 0xE8 &&
+                            m[k + 6] == 0x83 && m[k + 7] == 0xC4 && m[k + 8] == 0x04 &&
+                            m[k + 9] == 0x89 && m[k + 10] == 0x44 && m[k + 11] == 0x24 && m[k + 12] == 0x1C &&
+                            m[k + 13] == 0x85 && m[k + 14] == 0xC0) {
+                            uint8_t* wCall = m + k + 1;
+                            int32_t wRel = *reinterpret_cast<const int32_t*>(wCall + 1);
+                            g_fnGetWepTypeFromModelIdx = reinterpret_cast<GetWepTypeFromModelIdxFn>(wCall + 5 + wRel);
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+
+            PatchCallRel32(callSite, reinterpret_cast<void*>(&hkPickupUpdate));
+            if (g_hud) {
+                g_hud->SetPickupSystemPtrs(g_pPickupsArray,
+                    reinterpret_cast<const void*>(g_fnGetWepTypeFromModelIdx),
+                    g_pMoneyModelIdx1, g_pMoneyModelIdx2);
+            }
+            hookedPickups = true;
+            Log("Hooked CPickup::Update (call=0x%08X aPickUps=0x%08X fnWep=0x%08X money1=0x%08X money2=0x%08X)!",
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(callSite)),
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_pPickupsArray)),
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_fnGetWepTypeFromModelIdx)),
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_pMoneyModelIdx1)),
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_pMoneyModelIdx2)));
+            break;
+        }
+    }
+    if (!hookedPickups) {
+        Log("WARNING: CPickups::Update pattern not found; ground weapon/cash [E] prompts will be inactive.");
+    }
+
+    // 12) Hook CRadar::DrawGpsPolyline (called from CGpsSlot::Render) for wider glowing theme-colored GPS route!
+    //     FF B1 74 0D 00 00 51 FF B1 60 0D 00 00 E8 <DrawGpsPolyline> 83 C4 20 C2 14 00
+    bool hookedGpsDraw = false;
+    for (uintptr_t i = 0; i + 24 < textSize; ++i) {
+        if (p[i] == 0xFF && p[i + 1] == 0xB1 && p[i + 2] == 0x74 && p[i + 3] == 0x0D && p[i + 4] == 0x00 && p[i + 5] == 0x00 &&
+            p[i + 6] == 0x51 &&
+            p[i + 7] == 0xFF && p[i + 8] == 0xB1 && p[i + 9] == 0x60 && p[i + 10] == 0x0D && p[i + 11] == 0x00 && p[i + 12] == 0x00 &&
+            p[i + 13] == 0xE8 &&
+            p[i + 18] == 0x83 && p[i + 19] == 0xC4 && p[i + 20] == 0x20 &&
+            p[i + 21] == 0xC2 && p[i + 22] == 0x14 && p[i + 23] == 0x00) {
+            uint8_t* callSite = p + i + 13;
+            int32_t rel = *reinterpret_cast<const int32_t*>(callSite + 1);
+            uint8_t* fnGpsDraw = callSite + 5 + rel;
+            g_origDrawGpsPolyline = reinterpret_cast<DrawGpsPolylineFn>(fnGpsDraw);
+
+            // Patch gameplay-minimap GPS route width scale & clamp pointers (2nd occurrence inside DrawGpsPolyline!)
+            int widthMatches = 0;
+            for (uintptr_t off = 0xC0; off < 0x1A0; ++off) {
+                uint8_t* m = fnGpsDraw + off;
+                if (m[0] == 0xF3 && m[1] == 0x0F && m[2] == 0x10 && m[3] == 0x0D &&
+                    m[8] == 0xF3 && m[9] == 0x0F && m[10] == 0x59 && m[11] == 0x0D &&
+                    m[16] == 0xF3 && m[17] == 0x0F && m[18] == 0x10 && m[19] == 0x05 &&
+                    m[24] == 0x0F && m[25] == 0x2F && m[26] == 0xC1) {
+                    ++widthMatches;
+                    if (widthMatches == 2) {
+                        const float* pScale = *reinterpret_cast<const float* const*>(m + 12);
+                        const float* pMinW  = *reinterpret_cast<const float* const*>(m + 20);
+                        if (pScale && pMinW) {
+                            g_origGpsWidthScale = *pScale;
+                            g_origGpsMinWidth   = *pMinW;
+                            g_gpsWidthScaleLive = g_origGpsWidthScale;
+                            g_gpsMinWidthLive   = g_origGpsMinWidth;
+                            const float* liveScalePtr = &g_gpsWidthScaleLive;
+                            const float* liveMinPtr   = &g_gpsMinWidthLive;
+                            WriteMemoryPatch(m + 12, reinterpret_cast<const uint8_t*>(&liveScalePtr), 4);
+                            WriteMemoryPatch(m + 20, reinterpret_cast<const uint8_t*>(&liveMinPtr), 4);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            PatchCallRel32(callSite, reinterpret_cast<void*>(&hkDrawGpsPolyline));
+            hookedGpsDraw = true;
+            Log("Hooked CRadar::DrawGpsPolyline (call=0x%08X fn=0x%08X origScale=%.4f origMin=%.1f)!",
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(callSite)),
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fnGpsDraw)),
+                g_origGpsWidthScale, g_origGpsMinWidth);
+            break;
+        }
+    }
+    if (!hookedGpsDraw) {
+        Log("WARNING: CRadar::DrawGpsPolyline pattern not found; 2D GPS route will use vanilla style.");
+    }
 }
 
 // =============================================================================
@@ -1151,8 +1401,15 @@ HRESULT WINAPI hkMouseGetDeviceState(void* self, DWORD cbData, LPVOID lpvData) {
             uint8_t* keys = reinterpret_cast<uint8_t*>(lpvData);
             if (g_hud->Is3DMapOpen() || g_hud->IsPhotoModeOpen()) {
                 std::memset(keys, 0, 256);
-            } else if (g_hud->ShouldSwallowEsc()) {
-                keys[0x01] = 0; // DIK_ESCAPE
+            } else {
+                if (g_hud->ShouldSwallowEsc()) {
+                    keys[0x01] = 0; // DIK_ESCAPE
+                }
+                if (g_hud->IsFoodMenuOpen()) {
+                    keys[0x12] = 0; // DIK_E (prevent vanilla $1 Bleeder purchase!)
+                    keys[0xC8] = 0; // DIK_UP
+                    keys[0xD0] = 0; // DIK_DOWN
+                }
             }
         } else if (cbData >= 16 && cbData <= 32 && (g_hud->IsWheelOpen() || g_hud->Is3DMapOpen() || g_hud->IsPhotoModeOpen())) {
             auto* ms = reinterpret_cast<DiMouseState*>(lpvData);

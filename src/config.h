@@ -179,6 +179,7 @@ struct HudConfig {
     bool  enable3DMap         = true;       // Press M for Interactive 3D Liberty City World Map (Dark Mode)
     int   mapKey              = 'M';        // M (77) toggle 3D World Map
     bool  startMapIn2D        = false;      // Start World Map in 2D Top-Down View instead of 3D
+    bool  worldMapLightMode   = false;      // GTA 6 / Apple Maps bright coastal Light Mode for the World Map!
     bool  enable3DMinimap     = true;       // Press N to toggle live 3D perspective directly inside the Minimap
     bool  minimap3DDefault    = false;      // Start with 3D Minimap enabled on launch
     bool  auto3DMinimapCar    = true;       // Auto-switch minimap to 3D for 9s on entering a car
@@ -188,6 +189,10 @@ struct HudConfig {
     bool  betterVehHandling   = true;       // Swaps handling.dat (tuned vs vanilla backup)
     bool  betterWepHandling   = true;       // Swaps WeaponInfo.xml (2x dmg/accuracy/RoF vs vanilla backup)
     int   hudPulseKey         = 'H';        // H (72) tap to pulse all dynamic HUD elements for 4 seconds
+    float permStaminaBonus    = 0.0f;       // 0.0..1.0 permanent stamina upgrade earned from food/drinks!
+    float permFocusBonus      = 0.0f;       // 0.0..1.0 permanent focus upgrade earned from food/drinks!
+    int   mealsTowardsStamina = 0;          // 0..4 sequential qualifying meals toward next permanent Stamina boost!
+    int   mealsTowardsFocus   = 0;          // 0..4 sequential qualifying meals toward next permanent Focus boost!
 
     int   toggleKey           = VK_F10;   // F10 toggle HUD
     int   reloadKey           = VK_F11;   // F11 hot-reload GTA6HUD.ini
@@ -310,6 +315,7 @@ struct HudConfig {
         enable3DMap         = GetPrivateProfileIntA("WorldMap", "Enable3DMap", 1, p) != 0;
         mapKey              = GetPrivateProfileIntA("WorldMap", "MapKeyVK", 'M', p);
         startMapIn2D        = GetPrivateProfileIntA("WorldMap", "StartMapIn2D", 0, p) != 0;
+        worldMapLightMode   = GetPrivateProfileIntA("WorldMap", "WorldMapLightMode", 0, p) != 0;
         enable3DMinimap     = GetPrivateProfileIntA("WorldMap", "Enable3DMinimap", 1, p) != 0;
         minimap3DDefault    = GetPrivateProfileIntA("WorldMap", "Minimap3DDefault", 0, p) != 0;
         auto3DMinimapCar    = GetPrivateProfileIntA("WorldMap", "Auto3DMinimapOnCarEntry", 1, p) != 0;
@@ -320,6 +326,16 @@ struct HudConfig {
         if (wheelThemePreset < 0 || wheelThemePreset > 6) wheelThemePreset = 0;
         betterVehHandling   = GetPrivateProfileIntA("Gameplay", "BetterVehicleHandling", 1, p) != 0;
         betterWepHandling   = GetPrivateProfileIntA("Gameplay", "BetterWeaponHandling", 1, p) != 0;
+        permStaminaBonus    = ReadFloat("Progression", "PermanentStaminaBonus", 0.0f, p);
+        permFocusBonus      = ReadFloat("Progression", "PermanentFocusBonus", 0.0f, p);
+        mealsTowardsStamina = GetPrivateProfileIntA("Progression", "MealsTowardsStamina", 0, p);
+        mealsTowardsFocus   = GetPrivateProfileIntA("Progression", "MealsTowardsFocus", 0, p);
+        if (mealsTowardsStamina < 0) mealsTowardsStamina = 0;
+        if (mealsTowardsFocus   < 0) mealsTowardsFocus   = 0;
+        if (permStaminaBonus < 0.0f) permStaminaBonus = 0.0f;
+        if (permStaminaBonus > 1.0f) permStaminaBonus = 1.0f;
+        if (permFocusBonus   < 0.0f) permFocusBonus   = 0.0f;
+        if (permFocusBonus   > 1.0f) permFocusBonus   = 1.0f;
         hudPulseKey         = GetPrivateProfileIntA("Polish", "HudPulseKeyVK", 'H', p);
 
         radarOffsetX        = ReadFloat("Layout", "RadarOffsetX", 0.0f, p);
@@ -408,6 +424,7 @@ struct HudConfig {
         WriteInt("QoL", "RememberWeaponOnCarExit", rememberFootWeapon ? 1 : 0, p);
 
         WriteInt("WorldMap", "StartMapIn2D", startMapIn2D ? 1 : 0, p);
+        WriteInt("WorldMap", "WorldMapLightMode", worldMapLightMode ? 1 : 0, p);
         WriteInt("WorldMap", "Enable3DMinimap", enable3DMinimap ? 1 : 0, p);
         WriteInt("WorldMap", "Auto3DMinimapOnCarEntry", auto3DMinimapCar ? 1 : 0, p);
 
@@ -416,5 +433,9 @@ struct HudConfig {
 
         WriteInt("Gameplay", "BetterVehicleHandling", betterVehHandling ? 1 : 0, p);
         WriteInt("Gameplay", "BetterWeaponHandling", betterWepHandling ? 1 : 0, p);
+        WriteFloat("Progression", "PermanentStaminaBonus", permStaminaBonus, p);
+        WriteFloat("Progression", "PermanentFocusBonus", permFocusBonus, p);
+        WriteInt("Progression", "MealsTowardsStamina", mealsTowardsStamina, p);
+        WriteInt("Progression", "MealsTowardsFocus", mealsTowardsFocus, p);
     }
 };

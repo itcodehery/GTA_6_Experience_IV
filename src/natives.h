@@ -811,6 +811,57 @@ struct NativeTable {
         }
     }
 
+    // Safe Script-Thread scan of CPedPool for nearby dead peds carrying firearms (dropped weapon prompts — weapons ONLY, never cash!)
+    struct DroppedWeaponCandidate {
+        const void* pedPtr;
+        Vec3        pos;
+        uint32_t    weaponId;
+    };
+
+    void ScanDeadPedWeaponsSEH(uint32_t playerPedHandle, const Vec3& playerPos,
+                               DroppedWeaponCandidate* outArr, int maxOut, int& outCount) const {
+        outCount = 0;
+        if (!ppPedPool || !fnPedPoolGetAt || !isCharDead || !getCurrentCharWeapon || playerPedHandle == 0 || !outArr || maxOut <= 0) return;
+        __try {
+            void* poolRaw = *ppPedPool;
+            if (!poolRaw) return;
+            void* playerPtr = fnPedPoolGetAt(poolRaw, playerPedHandle);
+            const uint8_t* pool     = reinterpret_cast<const uint8_t*>(poolRaw);
+            const uint8_t* objects  = *reinterpret_cast<const uint8_t* const*>(pool + 0x00);
+            const uint8_t* flags    = *reinterpret_cast<const uint8_t* const*>(pool + 0x04);
+            int32_t        maxCount = *reinterpret_cast<const int32_t*>(pool + 0x08);
+            int32_t        elemSize = *reinterpret_cast<const int32_t*>(pool + 0x0C);
+            if (!objects || !flags || maxCount <= 0 || maxCount > 256 || elemSize < 0x100 || elemSize > 0x4000) return;
+
+            for (int32_t i = 0; i < maxCount && outCount < maxOut; ++i) {
+                uint8_t fl = flags[i];
+                if (fl & 0x80) continue;
+                const uint8_t* ped = objects + static_cast<size_t>(i) * static_cast<size_t>(elemSize);
+                if (ped == playerPtr) continue;
+                const uint8_t* mat = *reinterpret_cast<const uint8_t* const*>(ped + 0x20);
+                if (!mat) continue;
+                float px = *reinterpret_cast<const float*>(mat + 0x30);
+                float py = *reinterpret_cast<const float*>(mat + 0x34);
+                float pz = *reinterpret_cast<const float*>(mat + 0x38);
+                if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) continue;
+                float dx = px - playerPos.x, dy = py - playerPos.y, dz = pz - playerPos.z;
+                float d2 = dx * dx + dy * dy;
+                if (d2 > 14.0f * 14.0f || std::fabs(dz) > 4.0f) continue;
+
+                uint32_t handle = (static_cast<uint32_t>(i) << 8) | static_cast<uint32_t>(fl);
+                if (Invoke<uint32_t>(isCharDead, handle) == 0) continue; // Only dead peds with dropped weapons!
+
+                uint32_t wid = 0;
+                InvokeVoid(getCurrentCharWeapon, handle, &wid);
+                // Weapons ONLY (real firearms + melee weapons, never unarmed=0 or thrown=46)
+                if (wid == 0 || wid == 46 || wid > 40) continue;
+                outArr[outCount++] = { ped, { px, py, pz }, wid };
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            outCount = 0;
+        }
+    }
+
     // Read CPlayerInfo::m_nPlayerState (+0x4E8 on GTA IV 1.2.0.43, verified via IS_PLAYER_DEAD / IS_PLAYER_PLAYING):
     // 2 = PLAYING, 3 = HASDIED (WASTED), 4 = HASBEENARRESTED (BUSTED)
     int32_t GetPlayerStateSEH() const {
